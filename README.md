@@ -1,125 +1,185 @@
-# 墨流 · Moliu Publisher
+# Moliu Publisher (墨流)
 
-把 Obsidian 里的 Markdown 笔记排版成微信公众号文章的桌面端插件。排版、封面生成与补图包导出在本地完成；可以复制后粘贴到公众号后台，也可以配置 AppID/AppSecret 后直接把正文、图片和封面保存到公众号草稿箱。
+**English** | [简体中文](README.zh-CN.md)
 
-> English: Moliu Publisher turns Markdown notes into WeChat-ready articles with inline styles, Mermaid PNGs, independent covers, device previews, a local delivery preflight and a paste self-check. Desktop only.
+[![CI](https://github.com/codefitx/moliu-publisher/actions/workflows/ci.yml/badge.svg)](https://github.com/codefitx/moliu-publisher/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/codefitx/moliu-publisher?include_prereleases&label=release)](https://github.com/codefitx/moliu-publisher/releases)
+[![Obsidian](https://img.shields.io/badge/Obsidian-%3E%3D%201.15.0%20Desktop-7C3AED)](https://obsidian.md)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-插件 id 为 `moliu-publisher`，目录显示名为 `Moliu Publisher`，工作台内保留「墨流」品牌。
+An editorial desktop workspace for turning Obsidian Markdown notes into polished **WeChat Official Account** articles. Formatting, Mermaid rasterization, cover generation, device previews, preflight checks, paste self-checks, and image-bundle exports all run locally. Optionally, connect your own WeChat AppID/AppSecret to save drafts directly to the Official Account draft box — without any Moliu server in between.
 
-## 安装
+- Plugin ID: `moliu-publisher`
+- Display Name: `Moliu Publisher` (workbench branding: **墨流**)
+- Platform: Desktop only, **Obsidian 1.15.0+**
 
-- **社区目录（上架后）**：设置 → 社区插件 → 浏览 → 搜索 `Moliu Publisher`。
-- **手动 / BRAT**：从 GitHub Release 下载 `main.js`、`manifest.json`、`styles.css`，放入 `<vault>/.obsidian/plugins/moliu-publisher/`，重载 Obsidian 后启用。
-- **从旧版升级**：旧版 id 为 `inkflow`（更早为 `editorial-publisher`）。更换 id 后 Obsidian 会使用新的设置目录；如需保留配置，把旧目录的 `data.json` 复制到 `.obsidian/plugins/moliu-publisher/data.json`。旧 `inkflow` 与 `editorial-publisher` 目录使用相同的视图类型，升级后请禁用/移除它们，不要和新插件同时启用。
-- **兼容性**：仅桌面端，要求 Obsidian **1.15.0 及以上**（当前为抢先体验版；公开稳定版 1.14.5 暂不可安装，等 1.15 转正即可）。
-- **从早期内部构建升级**（版本号重新开始之前，这些构建的旧编号是 `0.5.0`–`0.9.0`）：
-  - HTML 注释（`<!-- … -->`）不再进入导出正文，代码块里的注释示例保留。没有闭合的 `<!--` 会按 CommonMark 规则一直延伸到文末，其后的正文不会导出；发布预检会把它标为错误并定位到所在行，补上 `-->` 即可恢复。
-  - 原始 HTML 块（例如 `<div>` 与正文连写）整块按文字导出，其中的 Markdown 不再解析。
-  - 旧编号 `0.8.0` 保存过的草稿会自动绑定到当前配置的公众号，继续显示「更新草稿」，不会重复新建。
-  - 装过旧编号的库需要手动覆盖一次插件文件：新编号超过 `0.9.0` 之前，Obsidian 会认为已安装的版本更新，不提示更新。
-- **Mermaid**：内置 Mermaid 12.4.1，使用 neutral 主题与 ELK 布局，支持 Mermaid 12 语法和图型；独立于 Obsidian 的 Pele 渲染器，构建目标为 ES2024。迁移与验收边界见 [Mermaid 兼容性记录](docs/mermaid-compatibility.md)。
+---
 
-## 功能
+## Highlights
 
-- **预览优先工作台**：点左侧图标栏的「打开墨流排版」（或用同名命令），工作台在右侧栏打开；已经在别处打开时会移到右侧栏并保留当前排版。需要更宽的版面时用命令「在主编辑区打开墨流排版」。文章信息和封面按需展开；窄侧栏内覆盖展示，Esc 返回预览，复制入口固定在底部。支持跟随当前笔记或固定一篇。
-- **每篇独立保存**：标题、作者、正文装饰、主题、封面和页尾按笔记保存；A→B→A 自动恢复。全局默认值只用于新建排版，已有文章可恢复默认并撤销。
-- **三种排版主题**：墨白（简洁阅读，细线分层）、经典绿（图文文章，绿色竖条）、教程蓝（技术教程，框线结构），工具栏色卡实时预览当前配色。样式内联到元素，正文与标题沿用平台字体。层级靠边线和字重表达；引用、行内代码、表头和页尾不铺色底，所以微信深色模式下不会出现灰色块。三套主题的文字对比度（≥ 4.5:1）在浅色和微信官方深色算法下都经过校验。文章开头的留白是固定的：不会再和第一个块（引用、标题、分隔线、代码块、表格或图片）的上边距叠加，标题区最后一行到分隔线、分隔线到正文的距离也不变。微信公众号仍可能过滤或调整部分格式。
-- **代码高亮**：highlight.js 先对整段代码解析，再按行拆成语义段落并保留跨行 token 颜色；缩进用不换行空格，纯文本复制保留原始 Tab；长行折行后，续行缩进着接在后面（按原行的缩进对齐，最多 8 个字符）。代码块仍须在公众号后台实际复验。
-- **标题识别**：第一个顶层一级标题作为文章标题并从正文移除；代码块里的 `#` 注释不会被误判，标题中的加粗、行内代码等行内标记会转为纯文本。
-- **Mermaid 图表转 PNG**：笔记中的 ` ```mermaid ` 代码块自动渲染成最高 2 倍清晰度 PNG 并内联；已验证流程图、时序图、类图、状态图和 12.x 的 `usecase-beta`。同一篇笔记中内容相同的图复用同一个文件，渲染器升级后自动重绘，不误用旧版缓存。
-- **本地图片内联**：`![[图片]]`、`![](...)` 和引用式图片读成 data URL，供预览与复制使用；SVG 先栅格化为 PNG。代码示例和笔记/PDF 等非图片嵌入不计入图片清单。内联不等于上传，微信后台是否保留图片需要实际确认。
-- **图片与补图**：底部显示图片数量与待处理项；展开后逐张查看来源、读取状态和缩略图。缺图会在正文标明位置。“导出补图材料”生成 ZIP，包含已读取图片和按正文顺序排列的补图清单；重复图片复用同一文件；补图包不下载外链（直连存草稿时会自动转存），未导出项单独说明。
-- **独立封面**：生成 1800×766 PNG；封面标题独立于正文，可用 `|` 分行，最多三行。支持导入 PNG、JPEG、WebP（≤10 MB），查看大图和另存。更换时保留旧文件。
-- **设备预览**：自适应、iPhone（393×852）、安卓（427×952）。手机默认“阅读”模式，固定正文宽度并充分利用侧栏空间；“整机”模式展示完整框体，按机身的可见部分适配，边框图的透明边距不占空间。手机预览里不显示桌面滚动条。支持放大和 100% 查看，正文独立滚动。属于阅读模拟，实际效果以微信预览为准。
-- **发布预检**：底部状态点显示是否可复制；「体检」面板检查导出结构、320/393/427/677px 宽度、微信深色对比度、图片交接、标题长度、外链、代码长行、宽表、未闭合的 HTML 注释和 Obsidian 专有语法。问题可定位回原文行，支持重新检查和复制报告。检查在本地完成，不发起网络请求；本地预检不等于公众号后台验收。
-- **粘贴自检**：复制正文后，把内容粘贴到「粘贴自检」窗口，插件会对比文字、结构、表格、代码、图片、链接、内联样式和 class 残留，告诉你系统剪贴板和浏览器粘贴后还剩什么。只在本机比较，不上传。
-- **单张图片复制**：图片面板支持把一张图复制到剪贴板，直接粘贴到公众号正文对应位置，通常会让微信按图片上传，比依赖 data URL 落库更可靠；仍建议保存重开确认。也可以继续导出补图材料。
-- **公众号草稿箱直连（可选，免费）**：在设置中填 AppID、公众号 ID（`gh_`）和 AppSecret，测试连接后点「存草稿」。插件会用 `access_token` 上传正文图片和封面，再创建或更新草稿；只保存草稿，不群发。本地图片和 HTTPS 外链均可转存；外链地址（仅支持 HTTPS 公网地址）在上传前统一校验，确认弹窗会列出将要下载图片的站点。不支持或超过 1 MB 的正文图片会转换格式、逐步压缩，GIF 等动图会变成静态图，需在后台检查效果。「IP 白名单辅助」支持检测微信实际出口 IP、复制和设置入口。草稿按 AppID 绑定（旧版保存的草稿自动归入当前配置的公众号），发送前刷新并冻结文章快照；封面按账号和内容 SHA-256 复用，缓存失效时只重传封面。写入后回读标题和封面；网络中断或创建响应无法识别时明确提示结果未知，不盲目重复建稿。标题上限 32 字、作者 16 字、摘要 120 字、正文 2 万字符且小于 1 MB。AppSecret 存在 Obsidian SecretStorage，不写入插件 `data.json`。
-- **标题与正文分开交接**：底部提供「复制标题」和「复制正文」。作者可在文章信息中单独复制。标题和作者只复制纯文本，正文复制带行内样式的 HTML；富文本不可用时提示降级。阅读预览中的微信标题区不会混进正文。复制不会自动上传图片或保存微信草稿。
-- **可选正文装饰**：栏目、期号、正文署名和重复标题收进折叠区。新建排版默认不重复标题、账号和作者；旧稿保留原装饰，可使用「移除重复信息」清理并撤销。
+### Preview-First Workbench
+- Click **打开墨流排版** in the ribbon (or run the command) to open the workbench in the right sidebar. If it is already open elsewhere (main area, left sidebar, or pop-out window), it moves to the right sidebar while keeping the current draft state. Use **在主编辑区打开墨流排版** when you want a wider editor layout.
+- Follow the active note automatically or pin a single article. Passively browsing notes never writes unused entries into `data.json`.
+- Title, author, optional body decorations, theme, cover, and footer are saved per note and automatically restored across A → B → A switches. Global defaults only apply to newly formatted articles; existing articles can reset to defaults with one-click undo.
+- Narrow-sidebar friendly: article info, cover, images, and preflight panels open cleanly inside the sidebar (`Esc` returns to preview) with copy and draft actions pinned at the bottom.
 
-## 使用
+### Three Dark-Mode-Safe Themes
+Every theme renders fully inline styles using platform fonts and expresses hierarchy through **borders and font weight** — avoiding pale tinted fills on blockquotes, inline code, table headers, and footers that WeChat's dark-mode algorithm turns into muddy gray blocks.
 
-1. 在 Obsidian 中打开一篇 Markdown 笔记（第一个一级标题会被识别为文章标题并从正文中去掉）。
-2. 点击左侧图标栏的「打开墨流排版」（或用命令「打开墨流排版」），工作台在右侧栏打开。选择主题，在「文章信息」中调整标题、作者；需要栏目、期号或正文署名时展开「正文装饰」。想要更宽的版面，改用命令「在主编辑区打开墨流排版」。
-3. 在「封面」中生成或导入图片；可以查看大图或保存封面。
-4. 查看底部「体检」状态。宽度与深色检查会在预览稳定后自动运行；点开面板处理标红项，确认黄灯项。问题可以定位回原文行。
-5. 可选：设置 → 墨流 → 微信草稿箱 → 配置账号，填 AppID、公众号 ID 和 AppSecret，点「测试连接」。首次若提示 40164，把公网 IP 加入公众号后台的 IP 白名单。然后点底部「存草稿」，确认标题、图片数量和封面；插件上传正文图片和封面并创建草稿。它只保存草稿，不会群发；后台仍需保存重开和手机预览。
-6. 手动交接：点「复制标题」，粘贴到公众号标题栏；再点「复制正文」，粘贴到正文区。作者和封面单独填写、上传。
-7. 可用「粘贴自检」把正文粘回本地窗口，确认文字、表格、代码、图片和样式是否被剪贴板保留。它只验证系统剪贴板和浏览器这一层，不替代公众号后台。
-8. 查看图片状态；有缺图时在图片面板逐张「复制这张图」并粘贴到正文对应位置（复制图片会覆盖剪贴板里的正文，先粘正文），或「导出补图材料」后按清单补传。
-9. 保存草稿并重新打开，确认内容仍然完整。后台点击「预览」后，用 iPhone／安卓微信扫描二维码检查实际效果；封面单独保存和上传。
+| Theme | ID | Style | Best For |
+| --- | --- | --- | --- |
+| **墨白** (Editorial) | `editorial` | Hairline rules, brick accent | Clean long-form essays & reading |
+| **经典绿** (Classic Green) | `classic-green` | Dual-weight green bars, dashed rules | Illustrated posts & stories |
+| **教程蓝** (Tutorial Blue) | `tutorial-blue` | Rule-framed headings, gridded tables | Technical guides & tutorials |
 
-本地粘贴与微信官方结构校验器的实测中，原文和浏览器粘贴后的 HTML 都通过官方结构校验；它验证的是系统剪贴板和浏览器这一层，不等于公众号后台的最终效果。
+- All text combinations are verified to maintain **≥ 4.5:1 contrast** in both light mode and the official `mp-darkmode` algorithm.
+- Outer margins are normalized: the first and last blocks (paragraphs, quotes, headings, rules, code blocks, tables, and images) never stack extra vertical margins onto the article container padding, and the last line of the optional header sits flush against its rule.
 
-草稿箱直连的真实 token 检查已定位到 `40164` 白名单要求；新建/更新草稿、后台保存重开、图片转存和手机预览仍需完成复验。详细验证与未验收范围见 [插件验证记录](docs/plugin-verification.md)。
+### Code Highlighting & Mermaid 12.4.1
+- **Syntax highlighting**: 25 built-in `highlight.js` languages parsed as full blocks, then split into per-line semantic `<p>` paragraphs preserving cross-line token colors. Leading indentation uses non-breaking spaces (plain-text copy preserves raw Tabs); wrapped lines keep a hanging indent in `em` capped at 8 characters.
+- **Mermaid diagrams**: Bundles **Mermaid 12.4.1** (`neutral` theme, `elk` layout, `strict` security level, deterministic IDs), independent of Obsidian 1.15's Pele renderer. Converts diagrams into up to 2× PNGs, deduplicates identical diagrams inside a note, caches read/base64 data in memory by modification time, and automatically re-renders when the Mermaid engine upgrades. Verified for `flowchart`, `sequence`, `class`, `state`, and `usecase-beta` (case-insensitive fence matching). See [docs/mermaid-compatibility.md](docs/mermaid-compatibility.md).
 
-生成的封面与 Mermaid PNG 会保存到 Obsidian 设置的**附件默认位置**（可在 设置 → 文件与链接 中调整）。
+### Images, Covers & Clean Handoff
+- **Local images**: Wikilink (`![[image]]`), inline (`![](...)`), and reference-style images are read as data URLs for preview and copy. Local SVGs are rasterized to PNG (safe fallback when percentage dimensions lack a `viewBox`). Code examples and non-image embeds (notes, PDFs, Canvas) are excluded from the image list.
+- **Image handoff**: Inspect every image's source, status, and thumbnail. Copy any single image to the clipboard for direct upload inside the WeChat editor, or **export an image-handoff ZIP bundle** containing deduplicated local image files and an ordered Markdown checklist. External images are not downloaded into the ZIP.
+- **Independent cover**: Generate crisp `1800×766` PNG covers (title supports explicit `|` line breaks, up to 3 lines) or import PNG/JPEG/WebP files (≤ 10 MB). View full-size, save out, and keep old files when replacing.
+- **Separate metadata & body copy**: Copy **title** and **author** as plain text only; copy **body** as inline-styled HTML with a clear fallback notice if rich clipboard is unavailable. Preview metadata headers never leak into copied body HTML.
+- **Smart title extraction**: The first top-level H1 is extracted as the article title and removed from the body (ignoring `#` comments in code blocks and stripping inline formatting).
 
-## 设置
+### Device Previews
+- Switch between **Adaptive**, **iPhone (393×852)**, and **Android · Pixel (427×952)**.
+- **Reading mode** locks the content width to make full use of narrow sidebars; **Device mode** renders compact WebP phone bezels (cropped to opaque bounds so transparent margins never waste space) with desktop scrollbars hidden inside phone previews.
+- Pop open an enlarged preview modal with fit-to-window and `100%` views. (Simulated layout; always verify final rendering in WeChat preview.)
 
-- 文章默认值：公众号名称（阅读模拟与封面）、默认作者（单独复制），留空不显示。
-- 默认排版：主题。正文装饰单独分组：栏目、重复标题开关（新安装默认关闭）、可选页尾文字。
-- 微信草稿箱：AppID、公众号 ID、AppSecret；「测试连接」会换取 access_token。「IP 白名单辅助」可检测、复制微信实际出口 IP，并打开设置入口。AppSecret 存在 Obsidian SecretStorage，不写入插件 `data.json`。
-- 使用说明：附件保存位置入口、复制与粘贴说明。
+### Local Preflight & Paste Self-Check
+- **Delivery preflight**: Runs locally (zero network calls) and surfaces status right in the footer:
+  - Export DOM structure, `span[leaf]` integrity, stray classes, inline styles, and unsafe URLs
+  - Width overflow checks at `320 / 393 / 427 / 677 px`
+  - WeChat dark-mode contrast checks using the bundled `mp-darkmode` algorithm
+  - Image readiness, title/author limits (32 / 16 chars), external links, long code lines, wide tables (with CommonMark nested fence tracking)
+  - Obsidian-only syntax (callouts, footnotes, highlights, tasks, math, `%%comments%%`, wikilinks, Dataview fields, Templater) and **unclosed HTML comments** (`<!--` without `-->`)
+  - Exact 1-based source-line jump (even when the first H1 is not at the top of the note) and one-click Markdown report copy
+- **Paste self-check**: Paste the copied body into a sandboxed local `iframe` to compare text, blocks, tables, code line breaks & indentation, images, links, inline styles, and leftover `class` attributes after going through the OS clipboard and browser.
 
-设置自动保存到当前库，只影响后续新建排版。升级保留已有全局开关；以前开启过「正文中显示标题」时，可在设置中关闭「正文开头另加标题」。旧版草稿迁移时保留手工字段、封面和旧版附加文案；通过「文章信息 → 恢复默认排版」可采用新默认值，操作保留手工标题、期号和封面，并支持当次撤销。
+### Optional Direct WeChat Draft Box Sync
+Configure your Official Account **AppID**, **Account ID (`gh_...`)**, and **AppSecret** in settings to save drafts directly — free, local-to-WeChat, and **draft-only (never calls mass-publish or `freepublish`)**:
+- Reuses a plugin-level `WechatClient` so `access_token` stays cached in memory (with concurrency-safe refresh on `40001`/`42001`).
+- Transfers local and **HTTPS public external images** to WeChat; validates all external URLs before uploading and lists every site that will be contacted in the confirmation modal.
+- Automatically converts/compresses unsupported or oversized images (body images under **1 MB**, covers including WebP under **10 MB**; animated GIFs become static).
+- Built-in **IP whitelist helper** detects the egress IP reported by WeChat (or public IP fallback on successful auth), copies it, and links to WeChat settings.
+- Per-AppID draft binding (older `0.8.0` drafts auto-bind to the configured account), SHA-256 LRU cover media cache (up to 200 entries), readback verification of title & cover, and explicit **unknown-result** warnings on network drops, incomplete responses, or HTTP 5xx responses during `draft/add` or `draft/update`.
+- Enforces WeChat API limits upfront: title ≤ 32 chars, author ≤ 16 chars, digest ≤ 120 chars, content < 20,000 chars and < 1 MB.
 
-## 隐私
+---
 
-插件默认不发起网络请求、不上报遥测。只有在你主动点「测试连接」「检测微信出口 IP」或「存草稿」时才发起相应请求：测试连接只向 `https://api.weixin.qq.com` 发送 AppID/AppSecret 换取 access_token；IP 检测优先使用微信返回的出口 IP，连接成功时可能改向 `api.ipify.org`、`4.ipw.cn` 或 `ipv4.icanhazip.com` 查询公网 IP，不发送密钥或正文；存草稿会先按需要从外链原网站下载 HTTPS 图片，再向微信发送正文、正文图片和封面，并创建/更新、回读草稿。请求从本机直接发出，不经过墨流服务器。AppSecret 保存在 Obsidian SecretStorage，不写入插件 `data.json`；access_token 只保存在内存。发布预检用内置的官方深色算法在本地离屏计算对比度；粘贴自检只在本机比较；单张图片复制只写入系统剪贴板，不上传。预览中的外链图片仍由 Chromium 直接加载。
+## Installation
 
-外链图片在转存前只校验原始地址（必须是没有账号信息、标准端口的 HTTPS 公网地址）。**已知边界**：原网站把请求重定向到别的地址，或域名解析到内网时，插件无法识别，请求仍会发出。这类请求不携带浏览器登录信息，只有图片类型的响应会被上传到你的公众号；确认弹窗会列出将访问的站点，请只对来源可信的笔记使用存草稿。
+> **Compatibility**: Desktop only. Requires **Obsidian 1.15.0 or later** (while 1.15 is in early access, stable 1.14.x cannot install this version).
 
-## 开发
+### Option 1: BRAT (Recommended during `0.x` beta)
+1. Install and enable the **BRAT** plugin in Obsidian.
+2. Open **Settings → BRAT → Add Beta Plugin**.
+3. Enter `codefitx/moliu-publisher` and choose the latest pre-release (e.g., `0.1.0-beta.2`).
+4. Reload plugins and enable **Moliu Publisher**.
 
-需要 Node.js **22.12.0 及以上**（Mermaid 12.4.1 的构建要求）。
+### Option 2: Manual Install
+1. Download `main.js`, `manifest.json`, and `styles.css` from [GitHub Releases](https://github.com/codefitx/moliu-publisher/releases).
+2. Place them into `<your-vault>/.obsidian/plugins/moliu-publisher/`.
+3. Reload Obsidian and enable **Moliu Publisher** in **Settings → Community plugins**.
 
-```bash
-npm install        # 安装依赖
-npm run dev        # 开发构建（带内联 sourcemap）
-npm run build      # 生产构建
-npm run check      # typecheck + lint + test + 版本号 + licenses + build + 语法检查
-npm run licenses   # 核对打进 main.js 的第三方包许可证
-```
+### Option 3: Community Plugins Directory
+Available after directory submission and approval: **Settings → Community plugins → Browse → search `Moliu Publisher`**.
 
-测试包括纯逻辑单元测试和视图宿主适配回归测试（Node 内置 test runner）：`npm test`。
+### Upgrade & Migration Notes
+- **From legacy plugin IDs**: Earlier versions used `inkflow` (or `editorial-publisher`). To keep settings, copy the old `data.json` into `.obsidian/plugins/moliu-publisher/data.json`, then disable/remove the old plugin so view types do not conflict.
+- **From pre-reset internal builds (`0.5.0`–`0.9.0`)**:
+  - Version numbering restarted from `0.0.0`. Until the public version exceeds `0.9.0`, manually overwrite the plugin files once.
+  - HTML comments (`<!-- ... -->`) are stripped from exported body (code examples stay intact). An unclosed `<!--` hides all subsequent content per CommonMark and is flagged as an error in preflight with its source line.
+  - Raw HTML blocks are exported as escaped literal text; Markdown inside them is not parsed.
+  - Drafts saved by internal `0.8.0` auto-bind to the currently configured Official Account and continue showing **更新草稿** instead of duplicating.
 
-`npm run licenses` 用构建产物清单列出所有被打进 `main.js` 的第三方包（当前 71 个），核对每个包的许可证都可随付费产品分发，并且已经写进 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)；它是 `npm run check` 的一部分。升级依赖后如果新增了包，用 `npm run licenses -- --inventory` 生成表格补进声明。
+---
 
-每篇排版保存到插件的 `data.json`；Obsidian 布局保存当前笔记、跟随状态、预览设备和阅读／整机模式。刷新、切换文章与重载视图会恢复已保存的排版。
+## Quick Start
 
-兼容性修复、实际测试和未验收范围见 [插件验证记录](docs/plugin-verification.md)。
+1. Open a Markdown note in Obsidian (the first top-level `# Heading` becomes the article title and is removed from the body).
+2. Click **打开墨流排版** on the left ribbon to open the workbench in the right sidebar (use **在主编辑区打开墨流排版** for a wider view).
+3. Select a theme, adjust title/author in **文章信息** (and optional body decorations if needed), and generate or import a cover in **封面**.
+4. Check the footer **体检** status. Review any red/yellow items and jump straight to the source line.
+5. Choose how to deliver:
+   - **Direct draft sync (optional)**: Configure AppID, Account ID, and AppSecret in **Settings → 墨流 → 微信草稿箱**, test the connection (add your egress IP to the whitelist if prompted with `40164`), then click **存草稿**.
+   - **Manual copy**: Click **复制标题** for the title field, then **复制正文** for the body editor. Optionally run **粘贴自检** to verify clipboard preservation, and use **复制这张图** or **导出补图材料** if any image needs manual upload.
+6. In the WeChat MP backend, save and reopen the draft to verify images and formatting, then scan the QR preview on both iPhone and Android WeChat before publishing manually.
 
-## 版本号
+### Commands
 
-版本号从 `0.0.0` 重新开始；2026-12-12 之前的 `0.5.0`–`0.9.0` 是没有对外发布过的内部编号。
-
-| 阶段 | 版本 | 规则 |
+| Command | ID | Description |
 | --- | --- | --- |
-| 内部开发 | `0.0.x` | 仅在本地自用库验证，不打 Tag、不写入公开 `versions.json` |
-| 预发布验证 | `0.x.0-beta.N` / `1.0.0-rc.N` | 小范围验证真机与微信后台；发布为 GitHub Pre-release，不写入 `versions.json` |
-| 公开测试 | `0.x.0` / `0.x.y` | 功能里程碑 `+0.1.0`，修复 `+0.0.1`；写入 `versions.json` 并发布正式 Release |
-| 首个稳定版 | `1.0.0` | 核心流程在 Obsidian 实机与公众号后台均验收稳定 |
-| 之后 | 严格 SemVer | 破坏性变更 `+1.0.0`，新功能 `+0.1.0`，修复 `+0.0.1` |
+| 打开墨流排版 | `open-sidebar` | Open (or move) the workbench in the right sidebar |
+| 在主编辑区打开墨流排版 | `open-workspace` | Open (or move) the workbench in the main editor area |
+| 准备当前公众号文章 | `prepare-current-note` | Open the workbench for the active Markdown note |
+| 生成本篇独立封面 | `generate-current-cover` | Generate a `1800×766` PNG cover for the active note |
+| 复制当前公众号正文 | `copy-current-wechat-html` | Copy inline-styled HTML body for the active note |
+| 粘贴自检 | `check-paste` | Open the sandboxed local paste self-check modal |
+| 保存到公众号草稿箱 | `send-draft` | Prepare and save/update the active note as a WeChat draft |
+| 配置微信草稿箱 | `configure-wechat` | Open the WeChat account, AppSecret & IP whitelist modal |
 
-对插件来说，破坏性变更指已保存的排版或设置无法原地升级，或者命令、视图标识变化导致用户需要重新学习操作。版本号只能向前：装过较高编号的库，在编号超过它之前不会收到更新。
+### Settings Overview
+- **Article defaults**: Official Account name (for preview chrome & cover) and default author (copied separately).
+- **Default layout & body decorations**: Default theme, optional category label, body title repetition toggle (off by default for new installs), and optional footer text.
+- **WeChat draft box**: AppID, Account ID (`gh_...`), AppSecret (`SecretStorage`), connection test, and IP whitelist helper.
+- **Attachments**: Generated covers and Mermaid PNGs follow Obsidian's **Settings → Files and links → Default location for new attachments**.
 
-版本号写在 `manifest.json`、`package.json`、`package-lock.json`、发布 tag 以及（仅正式/公测版）`versions.json` 中。前 3 处（正式版同时更新 `versions.json`）用一条命令同步修改：
+---
+
+## Privacy & Network Transparency
+
+- **Offline by default**: No telemetry, no analytics, no remote config, and no Moliu servers.
+- **User-triggered network requests only**:
+
+| Action | Destination | Data Sent |
+| --- | --- | --- |
+| Test connection | `https://api.weixin.qq.com` | AppID & AppSecret to obtain `access_token` |
+| Detect egress IP | `https://api.weixin.qq.com` (fallback if auth succeeds: `api.ipify.org`, `4.ipw.cn`, `ipv4.icanhazip.com`) | No secrets or article content sent to IP providers |
+| Save draft | Confirmed HTTPS external image hosts → `https://api.weixin.qq.com` | Downloads external images directly, then uploads body HTML, images, and cover directly to your Official Account |
+| Preview external images | Original image hosts | Loaded directly by Chromium inside the preview iframe |
+
+- **Secret storage**: AppSecret is stored exclusively in Obsidian `SecretStorage` (never written to `data.json`). `access_token` lives strictly in memory and is redacted from error messages.
+- **Known boundary (external image transfer)**: The plugin validates the initial URL (HTTPS, standard port 443, no embedded credentials, non-private/reserved IPv4/IPv6 literal, including RFC 5737/6890 and NAT64 `64:ff9b::/96`). Because Obsidian's `requestUrl` follows redirects and resolves DNS internally, the plugin cannot inspect redirect targets or DNS-resolved private IPs. Only image MIME responses are uploaded to your account, and the confirmation modal lists all sites to be contacted.
+
+---
+
+## Development
+
+Requires **Node.js 22.12.0+** (required by Mermaid 12.4.1).
 
 ```bash
-npm run set-version -- 0.1.0-beta.1
+npm install        # Install dependencies
+npm run dev        # Development build with inline sourcemap
+npm run build      # Production build (main.js, ~6.1 MB)
+npm test           # Run unit & host-adapter tests (Node built-in test runner)
+npm run check      # typecheck + lint + test + version:check + licenses + build + node --check
+npm run licenses   # Verify all bundled packages against THIRD_PARTY_NOTICES.md
 ```
 
-`npm run check` 会校验各处版本一致，并确保预发布版不会误写入 `versions.json`。
+- `npm run check` runs TypeScript strict checking (`tsc --noEmit`), ESLint (`eslint-plugin-obsidianmd`, 0 warnings), **257 tests**, version consistency, the **71-package** bundled license gate against [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), production bundling, and syntax verification.
+- Compatibility notes and verification boundaries: [docs/plugin-verification.md](docs/plugin-verification.md) and [docs/mermaid-compatibility.md](docs/mermaid-compatibility.md).
 
-## 发布
+---
 
-所有发布 tag 均从 `main` 上 CI 全绿的提交打出，遵循以下约定：
+## Versioning & Releases
 
-- **Tag 命名**：必须与 `manifest.json` 的 `version` 完全一致，**禁止加 `v` 前缀**（如 `0.1.0-beta.1`、`0.1.0`）。
-- **附注标签与不可变性**：使用 `git tag -a <version> -m "Release <version>"`；tag 推送后永不删除重打，有问题直接发下一个号。
-- **独立发版提交**：
+Version numbers restart from `0.0.0` (earlier `0.5.0`–`0.9.0` builds were unpublished internal numbers). Versions strictly move forward following SemVer:
+
+| Stage | Version | Rule |
+| --- | --- | --- |
+| Internal dev | `0.0.x` | Local vault testing only; no tag, excluded from `versions.json` |
+| Prerelease | `0.x.0-beta.N` / `1.0.0-rc.N` | Limited device/WeChat testing; GitHub Pre-release, excluded from `versions.json` |
+| Public beta | `0.x.0` / `0.x.y` | Feature milestone `+0.1.0`, fix `+0.0.1`; recorded in `versions.json` |
+| Stable release | `1.0.0` | Core workflow verified on Obsidian desktop and WeChat MP backend |
+| Post-1.0 | Strict SemVer | Breaking `+1.0.0`, feature `+0.1.0`, fix `+0.0.1` |
+
+For plugins, a breaking change means saved drafts/settings cannot upgrade in place, or command/view IDs change.
 
 ```bash
 npm run set-version -- <version>
@@ -129,10 +189,15 @@ git tag -a <version> -m "Release <version>"
 git push origin main --follow-tags
 ```
 
-推送符合严格 SemVer 形式的 tag 会触发 `.github/workflows/release.yml`：校验 tag 与 `manifest.json` 一致后运行 `npm run check`，为 `main.js`、`manifest.json`、`styles.css`、`LICENSE`、`THIRD_PARTY_NOTICES.md` 生成 SLSA attestation，并创建带自动变更说明的 **Draft Release**（含 `-beta` / `-rc` 等预发布标识的 tag 自动标记为 Pre-release）。人工复核资产与说明后再在 GitHub 上点击 Publish。`.github/workflows/ci.yml` 在 push/PR 上运行 `npm run check`。
+- Tags must **exactly match** `manifest.json`'s `version` with **no `v` prefix** (e.g., `0.1.0-beta.2`, `0.1.0`).
+- Use annotated tags and never delete or re-tag after pushing.
+- `npm run set-version` syncs `manifest.json`, `package.json`, and `package-lock.json`, and updates `versions.json` **only for non-prerelease versions**.
+- Pushing a SemVer tag triggers [.github/workflows/release.yml](.github/workflows/release.yml), which verifies the tag, runs `npm run check`, generates SLSA artifact attestations for `main.js`, `manifest.json`, `styles.css`, `LICENSE`, and `THIRD_PARTY_NOTICES.md`, and creates a **Draft Release** (automatically marked `--prerelease` when the tag contains `-`).
+- [.github/workflows/ci.yml](.github/workflows/ci.yml) runs `npm run check` on pushes to `main` and pull requests.
+- After listing in the Obsidian Community Plugins directory, beta releases will use a root `manifest-beta.json` with GitHub Pre-releases so stable `manifest.json` stays untouched.
 
-上架 Obsidian 官方社区目录后，如仍需通过 BRAT 发布 beta 版本，请改用根目录 `manifest-beta.json` 搭配 GitHub Pre-release，不改动稳定版 `manifest.json`。
+---
 
-## 许可
+## License
 
-[MIT](LICENSE)。第三方依赖（markdown-it、highlight.js、mermaid、fflate、Roboto 字体）的版权声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+Licensed under the [MIT License](LICENSE) © 老卫工坊. Third-party attributions (`markdown-it`, `highlight.js`, `mermaid`, `mp-darkmode`, `fflate`, Roboto font, and transitive bundled packages) are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
