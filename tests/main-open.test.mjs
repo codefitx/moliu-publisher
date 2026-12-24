@@ -16,7 +16,7 @@ const result = await build({
     resolveDir: fileURLToPath(new URL("..", import.meta.url)), loader: "ts",
   },
   bundle: true, write: false,
-  loader: { ".png": "dataurl", ".svg": "dataurl", ".woff2": "dataurl" },
+  loader: { ".png": "dataurl", ".svg": "dataurl", ".webp": "dataurl", ".woff2": "dataurl" },
   format: "esm", platform: "node", external: ["electron"],
   plugins: [{ name: "host-adapter", setup(build) {
     build.onResolve({ filter: /^obsidian$/ }, () => ({ path: "obsidian", namespace: "test" }));

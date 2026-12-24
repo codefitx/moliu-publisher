@@ -1,14 +1,11 @@
-import { FuzzySuggestModal, ItemView, MarkdownView, Modal, Notice, requestUrl, setIcon, TFile, type Editor, type MarkdownFileInfo, type ViewStateResult, type WorkspaceLeaf } from "obsidian";
+import { FuzzySuggestModal, ItemView, MarkdownView, Modal, Notice, setIcon, TFile, type Editor, type MarkdownFileInfo, type ViewStateResult, type WorkspaceLeaf } from "obsidian";
 import type EditorialPublisherPlugin from "../main";
 import type { ArticleDraft, ArticleImage, PreparedArticle } from "../types";
 import { prepareArticle } from "../core/article";
 import { saveImportedCover } from "../core/attachments";
 import { copyImageToClipboard, copyPlainText, copyRichText } from "../core/clipboard";
-import { WechatApiError } from "../core/wechat-api";
-import { prepareDraft, remoteImageHosts, remoteImageProblem, savePreparedDraft, uploadDraftCover } from "../core/wechat-draft";
-import { fetchRemoteImage } from "../core/wechat-remote-image";
-import { imageMime } from "../core/media";
-import { createImageBundle, handoffFilename, imageLocation, imageStatus, imageSummary, readableImageSource } from "../core/image-handoff";
+import { remoteImageProblem } from "../core/wechat-draft";
+import { createImageBundle, handoffFilename, imageLocation, imageSummary } from "../core/image-handoff";
 import { generateCover } from "../core/cover";
 import { mergeIssues, preflightHash, runPreflight, summarize, type PreflightInput, type PreflightIssue, type PreflightReport } from "../core/preflight";
 import { measurePreflight } from "../core/preflight-measure";
@@ -18,6 +15,9 @@ import { getPublisherTheme, publisherThemes } from "../themes";
 import { PasteCheckModal } from "./paste-check-modal";
 import { DraftConfirmModal } from "./draft-confirm-modal";
 import { WechatAccountModal } from "./wechat-account-modal";
+import { buildDraftSummary, executeDraftSave, type DraftJob } from "./draft-delivery";
+import { openImagePreviewModal, renderImagesPanel, triggerBlobDownload } from "./images-panel";
+import { formatPreflightReport, locateMeasuredIssue, renderPreflightPanel } from "./preflight-panel";
 import { PreviewSurface, type PreviewLayout, type PreviewMode } from "./preview";
 import { MOLIU_ICON } from "./brand";
 
@@ -509,26 +509,12 @@ export class EditorialWorkspaceView extends ItemView {
   }
   private clearPreviewError(): void { this.previewErrorEl?.empty(); this.previewErrorEl?.hide(); }
   private renderImageList(): void {
-    const panel = this.imagesPanel; if (!panel) return;
-    panel.empty();
-    panel.createEl("p", { cls: "ml-intro", text: "复制不会自动上传图片到微信。先粘贴正文并记录结果；如有缺图，可按正文顺序逐张「复制这张图」再粘贴到后台，或导出补图材料。复制图片会覆盖剪贴板里的正文，建议先粘贴正文。封面单独保存。" });
-    const images = this.article?.images || [];
-    if (!images.length) { panel.createEl("p", { text: "当前正文没有图片。" }); return; }
-    this.button(panel, "导出补图材料", () => this.downloadImages(), "ml-full-button");
-    panel.createEl("p", { cls: "ml-hint", text: "包含已读取图片与逐张清单，解压后可用于后台补图。补图包不下载外链；未导出项会列在清单中。" });
-    const list = panel.createEl("ol", { cls: "ml-image-list" });
-    for (const image of images) {
-      const row = list.createEl("li");
-      row.createEl("strong", { text: `图片 ${image.number} · ${image.label}` });
-      row.createEl("p", { cls: image.issue ? "ml-image-issue" : "ml-image-state", text: imageStatus(image) });
-      row.createEl("p", { cls: "ml-image-source", text: readableImageSource(image) });
-      if (image.dataUrl) {
-        const actions = row.createDiv({ cls: "ml-image-actions" });
-        this.button(actions, "复制这张图", () => void this.copyImage(image), "ml-text-button");
-        this.button(actions, "查看大图", () => this.showImagePreview(image), "ml-text-button");
-        row.createEl("img", { attr: { src: image.dataUrl, alt: image.label, loading: "lazy" } });
-      }
-    }
+    if (!this.imagesPanel) return;
+    renderImagesPanel(this.imagesPanel, this.article?.images || [], {
+      onDownloadBundle: () => this.downloadImages(),
+      onCopyImage: (image) => void this.copyImage(image),
+      onPreviewImage: (image) => this.showImagePreview(image),
+    });
   }
   private async copyImage(image: ArticleImage): Promise<void> {
     if (!image.dataUrl) return;
@@ -538,21 +524,13 @@ export class EditorialWorkspaceView extends ItemView {
     } catch (error) { new Notice(`图片复制失败：${this.errorText(error)}`); }
   }
   private showImagePreview(image: ArticleImage): void {
-    if (!image.dataUrl) return;
-    const modal = new Modal(this.app); modal.setTitle(`图片 ${image.number}`);
-    modal.modalEl.addClass("ml-image-modal");
-    modal.contentEl.createEl("img", { cls: "ml-image-large", attr: { src: image.dataUrl, alt: image.label } });
-    modal.contentEl.createEl("p", { text: readableImageSource(image) });
-    this.button(modal.contentEl, "复制这张图", () => void this.copyImage(image));
-    modal.open();
+    openImagePreviewModal(this.app, image, (target) => void this.copyImage(target));
   }
   private downloadImages(): void {
     if (!this.article || this.closed) return;
     try {
       const bundle = createImageBundle(this.article.images, this.draft.title);
-      const url = URL.createObjectURL(new Blob([new Uint8Array(bundle.bytes).buffer], { type: "application/zip" }));
-      const link = this.contentEl.createEl("a", { attr: { href: url, download: handoffFilename(this.draft.title) } });
-      link.click(); link.remove(); this.contentEl.win.setTimeout(() => URL.revokeObjectURL(url), 30000);
+      triggerBlobDownload(this.contentEl, new Blob([new Uint8Array(bundle.bytes).buffer], { type: "application/zip" }), handoffFilename(this.draft.title));
       new Notice(`补图包已生成：${bundle.exported} 个图片文件，${bundle.pending} 处需另行处理。保存并解压后查看清单。`);
     } catch (error) { new Notice(`补图包生成失败：${this.errorText(error)}`); }
   }
@@ -650,10 +628,7 @@ export class EditorialWorkspaceView extends ItemView {
     }
   }
   private locateMeasuredIssue(issue: PreflightIssue): PreflightIssue {
-    if (issue.group !== "dark" || issue.line || !issue.text) return issue;
-    const index = this.sourceBody.indexOf(issue.text);
-    if (index < 0) return issue;
-    return { ...issue, line: this.sourceBody.slice(0, index).split("\n").length, action: "source" };
+    return locateMeasuredIssue(this.sourceBody, issue);
   }
   private updatePreflightStatus(): void {
     const report = this.preflightReport;
@@ -686,71 +661,29 @@ export class EditorialWorkspaceView extends ItemView {
     el.dataset.severity = stale ? "warn" : current.status;
     el.title = stale ? "内容或封面已变化，体检结果需要重跑。" : current.detail;
   }
-  private renderPreflight(): void {
-    const panel = this.preflightPanel;
-    if (!panel) return;
-    panel.empty();
-    const report = this.preflightReport;
-    const summary = report ? summarize(report) : null;
-    const head = panel.createDiv({ cls: "ml-preflight-head" });
-    const card = head.createDiv({ cls: "ml-preflight-summary", attr: { "data-severity": summary?.status ?? "info" } });
-    card.createEl("strong", { text: this.preflightChecking ? "正在检查…" : summary?.label ?? "尚未检查" });
-    const detail = this.preflightChecking
-      ? "正在测量 320 / 393 / 427 / 677px 宽度和微信深色对比度。"
-      : `${summary?.detail ?? "检查结构、宽度、深色、图片和交付字段。所有检查在本地完成。"}${report?.measured ? " 含宽度与深色检查。" : ""}`;
-    card.createEl("p", { text: detail });
-    const actions = head.createDiv({ cls: "ml-preflight-actions" });
-    const refresh = this.button(actions, this.preflightChecking ? "检查中…" : "重新检查", () => void this.checkPreflight(true), "ml-text-button");
-    refresh.disabled = this.preflightChecking;
-    if (report) {
-      this.button(actions, "复制报告", () => void this.copyPreflightReport(), "ml-text-button");
-      if (this.article) {
-        this.button(actions, "粘贴自检", () => this.openPasteCheck(), "ml-text-button");
-        this.button(actions, "存草稿", () => void this.sendDraft(), "ml-text-button");
-      }
-    }
-    if (!report) {
-      panel.createEl("p", { cls: "ml-hint", text: "打开面板会自动检查；结果只在本机计算，不发起网络请求。" });
-      return;
-    }
-    if (!report.measured && !this.preflightChecking) panel.createEl("p", { cls: "ml-hint", text: "宽度与深色检查会在预览稳定后自动运行；也可以点“重新检查”。" });
-    const groups: { id: PreflightIssue["group"]; name: string }[] = [
-      { id: "structure", name: "结构与语法" },
-      { id: "width", name: "宽度" },
-      { id: "dark", name: "深色模式" },
-      { id: "images", name: "图片与补图" },
-      { id: "delivery", name: "交付字段" },
-    ];
-    let shown = 0;
-    for (const group of groups) {
-      const issues = report.issues.filter((issue) => issue.group === group.id);
-      if (!issues.length) continue;
-      shown += issues.length;
-      const section = panel.createDiv({ cls: "ml-preflight-group" });
-      section.createEl("h3", { text: `${group.name} · ${issues.length}` });
-      for (const issue of issues) this.renderPreflightIssue(section, issue);
-    }
-    if (!shown) panel.createEl("p", { cls: "ml-preflight-empty", text: "没有发现本地可检测的问题。仍需粘贴到后台确认图片和样式。" });
-    panel.createEl("p", { cls: "ml-preflight-footnote", text: "本地预检不等于公众号后台验收；图片是否转存、样式是否保留，仍需粘贴、保存重开和手机预览确认。" });
-  }
   private toSourceLine(bodyLine: number): number {
     return this.sourceLineMap[bodyLine - 1] ?? (bodyLine + this.sourceLineOffset);
   }
-  private renderPreflightIssue(parent: HTMLElement, issue: PreflightIssue): void {
-    const item = parent.createDiv({ cls: "ml-preflight-item", attr: { "data-severity": issue.severity } });
-    const head = item.createDiv({ cls: "ml-preflight-item-head" });
-    head.createSpan({ cls: "ml-preflight-dot", attr: { "aria-hidden": "true" } });
-    head.createEl("strong", { text: issue.title });
-    const line = issue.line ? this.toSourceLine(issue.line) : undefined;
-    if (line) head.createSpan({ cls: "ml-preflight-line", text: `第 ${line} 行` });
-    if (issue.detail) item.createEl("p", { cls: "ml-preflight-detail", text: issue.detail });
-    const actions = item.createDiv({ cls: "ml-preflight-item-actions" });
-    if (line && issue.action === "source") {
-      this.button(actions, "定位原文", () => void this.openSourceAt(line), "ml-text-button");
-    }
-    if (issue.action === "images") this.button(actions, "查看图片", () => this.openPanel("images", this.imagesButton ?? actions), "ml-text-button");
-    if (issue.action === "cover") this.button(actions, "去封面", () => this.openPanel("cover", this.shell?.querySelector<HTMLElement>('[data-panel="cover"]') ?? actions), "ml-text-button");
-    if (!actions.childElementCount) actions.remove();
+  private renderPreflight(): void {
+    if (!this.preflightPanel) return;
+    renderPreflightPanel(
+      this.preflightPanel,
+      {
+        report: this.preflightReport,
+        checking: this.preflightChecking,
+        hasArticle: Boolean(this.article),
+        toSourceLine: (line) => this.toSourceLine(line),
+      },
+      {
+        onRecheck: () => void this.checkPreflight(true),
+        onCopyReport: () => void this.copyPreflightReport(),
+        onOpenPasteCheck: () => this.openPasteCheck(),
+        onSendDraft: () => void this.sendDraft(),
+        onOpenSource: (line) => void this.openSourceAt(line),
+        onOpenImages: (opener) => this.openPanel("images", this.imagesButton ?? opener),
+        onOpenCover: (opener) => this.openPanel("cover", this.shell?.querySelector<HTMLElement>('[data-panel="cover"]') ?? opener),
+      },
+    );
   }
   private async openSourceAt(line: number): Promise<void> {
     const file = this.articleFile;
@@ -816,90 +749,25 @@ export class EditorialWorkspaceView extends ItemView {
       if (this.panelMode !== "images") this.openPanel("images", this.imagesButton ?? this.contentEl);
       return;
     }
-    const remoteHosts = remoteImageHosts(article.images);
-    const summary = {
-      title,
-      appId,
-      accountId: (this.plugin.settings.wechatAccountId || "").trim(),
-      imageCount: article.images.length,
-      // The user should see which sites will be contacted before confirming.
-      remote: remoteHosts.length ? { hosts: remoteHosts, count: article.images.filter((image) => image.kind === "remote" && !image.issue).length } : undefined,
-      coverName: coverFile.basename,
-      update: Boolean(draftMediaIdForAccount(draft, appId)),
-    };
+    const summary = buildDraftSummary({ article, draft, coverFile, appId, accountId: this.plugin.settings.wechatAccountId || "" });
     new DraftConfirmModal(this.app, summary, (createNew) => void this.performDraft({ article, file, draft, coverFile, appId, secret }, createNew)).open();
   }
-  private async performDraft(job: { article: PreparedArticle; file: TFile; draft: ArticleDraft; coverFile: TFile; appId: string; secret: string }, createNew: boolean): Promise<void> {
+  private async performDraft(job: DraftJob, createNew: boolean): Promise<void> {
     if (this.drafting) return;
-    const { article, file, draft, coverFile, appId, secret } = job;
     this.drafting = true; this.updateActions();
-    const notice = new Notice("正在准备草稿…", 0);
-    const progress = (message: string) => notice.setMessage(message);
     try {
-      const coverBytes = await this.app.vault.readBinary(coverFile);
-      const coverMime = imageMime(coverFile.path) || "";
-      if (!coverMime) throw new Error("封面格式不支持，请使用 PNG、JPEG 或 WebP。");
-      const client = this.plugin.getWechatClient(appId, secret);
-      const prepared = await prepareDraft({
-        title: draft.title || article.title,
-        author: draft.author,
-        html: article.html,
-        plainText: article.plainText,
-        images: article.images,
-        coverBytes,
-        coverMime,
-        client,
-        cachedCoverMediaId: (hash) => this.plugin.getWechatCoverMediaId(appId, hash),
-        fetchRemoteImage: (url) => fetchRemoteImage(url, (request) => requestUrl(request)),
-        onProgress: progress,
-      });
-      progress("正在写入草稿箱…");
-      const saved = await savePreparedDraft({
-        client,
-        mediaId: draftMediaIdForAccount(draft, appId),
+      await executeDraftSave({
+        app: this.app,
+        plugin: this.plugin,
+        job,
         createNew,
-        prepared,
-        refreshCover: () => uploadDraftCover({ coverBytes, coverMime, client, onProgress: progress }),
-        onProgress: progress,
+        isCurrentFile: () => this.articleFile === job.file,
+        getCurrentDraft: () => this.draft,
+        onUpdateCurrentDraft: (merged) => { this.draft = merged; },
       });
-      const { mediaId, created } = saved;
-      let readbackNote = "已回读确认标题和封面";
-      try {
-        const remote = await client.getDraft(mediaId);
-        if (remote.title !== saved.prepared.article.title || remote.thumbMediaId !== saved.prepared.coverMediaId) {
-          readbackNote = "回读的标题或封面与本次提交不一致，请到后台核对";
-        }
-      } catch (error) {
-        readbackNote = `回读确认失败：${this.errorText(error)}`;
-      }
-      this.plugin.cacheWechatCoverMedia(appId, saved.prepared.coverHash, saved.prepared.coverMediaId);
-      const current = this.articleFile === file ? this.draft : this.plugin.drafts[file.path];
-      const merged = { ...(current || draft), draftMediaId: mediaId, draftAppId: appId, draftUpdatedAt: Date.now() };
-      if (this.articleFile === file) this.draft = merged;
-      notice.hide();
-      let savedLocally = true;
-      try { await this.plugin.saveArticleDraft(file.path, merged); }
-      catch { savedLocally = false; }
-      const imageNotes = [
-        saved.prepared.remoteImages ? `${saved.prepared.remoteImages} 张外链已转存` : "",
-        saved.prepared.transformedImages ? `${saved.prepared.transformedImages} 张图片已转换或压缩，请检查效果` : "",
-      ].filter(Boolean).join("；");
-      new Notice(savedLocally
-        ? `草稿已${created ? "保存" : "更新"}${this.articleFile === file ? "" : `到「${file.basename}」`}。${imageNotes ? `${imageNotes}。` : ""}${readbackNote}。请到公众号后台检查正文，再保存重开、生成预览二维码；尚未群发。`
-        : "草稿已在微信创建，但本地记录 media_id 失败；请先到后台确认，避免重复创建。", 12000);
-    } catch (error) {
-      notice.hide();
-      new Notice(this.draftError(error), 12000);
     } finally {
       this.drafting = false; this.updateActions();
     }
-  }
-  private draftError(error: unknown): string {
-    if (error instanceof WechatApiError && error.unknownResult) {
-      return `草稿结果未知：${error.message}。请求可能已到达微信，请先到后台检查，不要直接重复新建。`;
-    }
-    if (error instanceof WechatApiError) return `草稿未保存：${error.message}`;
-    return `草稿未保存：${error instanceof Error ? error.message : String(error)}`;
   }
   openPasteCheck(): void {
     if (!this.article) { new Notice("先打开一篇笔记再自检。"); return; }
@@ -909,21 +777,9 @@ export class EditorialWorkspaceView extends ItemView {
   private async copyPreflightReport(): Promise<void> {
     const report = this.preflightReport, article = this.article;
     if (!report || !article) return;
-    const summary = summarize(report);
-    const lines = [
-      `# 发布预检 · ${this.draft.title || article.title}`,
-      "",
-      `状态：${summary.label}`,
-      `检查时间：${new Date(report.checkedAt).toLocaleString("zh-CN")}`,
-      `范围：${report.measured ? "结构、宽度、深色、图片、交付字段" : "结构、图片、交付字段（宽度与深色未完成）"}`,
-      ...(this.preflightStale ? ["注意：当前内容或封面已变化，报告可能已过期。"] : []),
-      "",
-      ...report.issues.map((issue) => `- [${issue.severity}] ${issue.group} · ${issue.title}${issue.line ? `（第 ${this.toSourceLine(issue.line)} 行）` : ""}${issue.detail ? `：${issue.detail}` : ""}`),
-      "",
-      "本地预检不等于公众号后台验收。",
-    ];
+    const text = formatPreflightReport(this.draft.title || article.title, report, this.preflightStale, (line) => this.toSourceLine(line));
     try {
-      await copyPlainText(lines.join("\n"), this.contentEl.win);
+      await copyPlainText(text, this.contentEl.win);
       new Notice("预检报告已复制。");
     } catch (error) {
       new Notice(`预检报告复制失败：${this.errorText(error)}`);
@@ -961,9 +817,8 @@ export class EditorialWorkspaceView extends ItemView {
     if (!file) return;
     try {
       const bytes = await this.app.vault.readBinary(file);
-      const url = URL.createObjectURL(new Blob([bytes], { type: file.extension === "png" ? "image/png" : file.extension === "webp" ? "image/webp" : "image/jpeg" }));
-      const link = this.contentEl.createEl("a", { attr: { href: url, download: file.name } }); link.click(); link.remove();
-      this.contentEl.win.setTimeout(() => URL.revokeObjectURL(url), 30000);
+      const type = file.extension === "png" ? "image/png" : file.extension === "webp" ? "image/webp" : "image/jpeg";
+      triggerBlobDownload(this.contentEl, new Blob([bytes], { type }), file.name);
     } catch (error) { new Notice(`封面保存失败：${this.errorText(error)}`); }
   }
   private async commitCover(sourcePath: string, coverPath: string): Promise<void> {

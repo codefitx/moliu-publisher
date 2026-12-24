@@ -8,7 +8,7 @@ const production = process.argv.includes("production");
 export const buildOptions = (minified) => ({
   entryPoints: ["src/main.ts"],
   bundle: true,
-  loader: { ".png": "dataurl", ".svg": "dataurl", ".woff2": "dataurl" },
+  loader: { ".png": "dataurl", ".svg": "dataurl", ".webp": "dataurl", ".woff2": "dataurl" },
   external: ["obsidian", "electron"],
   format: "cjs",
   target: "es2024",

@@ -11,7 +11,7 @@ globalThis.__moliuExtractTitle = extractTitle;
 // available in Node. Deferred asset preparation reproduces out-of-order work.
 const result = await build({
   entryPoints: ["src/ui/workspace-view.ts"], bundle: true, write: false,
-  loader: { ".png": "dataurl", ".svg": "dataurl", ".woff2": "dataurl" },
+  loader: { ".png": "dataurl", ".svg": "dataurl", ".webp": "dataurl", ".woff2": "dataurl" },
   format: "esm", platform: "node", external: ["electron"],
   plugins: [{ name: "host-adapter", setup(build) {
     build.onResolve({ filter: /^obsidian$|\/core\/(article|markdown)$/ }, args => ({ path: args.path, namespace: "test" }));

@@ -4,10 +4,24 @@ import { readFile } from "node:fs/promises";
 import { deviceGeometry, layoutPreview } from "../src/ui/preview-layout.ts";
 
 const iphone = deviceGeometry.iphone;
-const pngSize = async (file) => {
+const webpSize = async (file) => {
   const bytes = await readFile(new URL(`../src/ui/assets/${file}`, import.meta.url));
-  assert.equal(bytes.toString("latin1", 1, 4), "PNG");
-  return [bytes.readUInt32BE(16), bytes.readUInt32BE(20)];
+  assert.equal(bytes.toString("latin1", 0, 4), "RIFF");
+  assert.equal(bytes.toString("latin1", 8, 12), "WEBP");
+  const chunk = bytes.toString("latin1", 12, 16);
+  if (chunk === "VP8X") {
+    const width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
+    const height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
+    return [width, height];
+  }
+  if (chunk === "VP8L") {
+    const bits = bytes.readUInt32LE(21);
+    return [(bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1];
+  }
+  if (chunk === "VP8 ") {
+    return [bytes.readUInt16LE(26) & 0x3fff, bytes.readUInt16LE(28) & 0x3fff];
+  }
+  throw new Error(`Unsupported WebP chunk: ${chunk}`);
 };
 const near = (actual, expected, tolerance = 1e-6) => assert.ok(Math.abs(actual - expected) < tolerance, `${actual} ≈ ${expected}`);
 
@@ -56,6 +70,6 @@ test("the body lies inside each bezel image and keeps the whole screen visible",
 
 test("the frame geometry matches the bundled bezel images", async () => {
   // The body bounds are read off these images, so a replaced image must come with new bounds.
-  assert.deepEqual(await pngSize("iphone.png"), [deviceGeometry.iphone.width * 3, deviceGeometry.iphone.height * 3]);
-  assert.deepEqual(await pngSize("android.png"), [deviceGeometry.android.width * 2, deviceGeometry.android.height * 2]);
+  assert.deepEqual(await webpSize("iphone.webp"), [deviceGeometry.iphone.width * 3, deviceGeometry.iphone.height * 3]);
+  assert.deepEqual(await webpSize("android.webp"), [deviceGeometry.android.width * 2, deviceGeometry.android.height * 2]);
 });

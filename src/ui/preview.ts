@@ -1,7 +1,7 @@
 import { setIcon } from "obsidian";
 import roboto from "./assets/roboto-latin.woff2";
-import iphone from "./assets/iphone.png";
-import android from "./assets/android.png";
+import iphone from "./assets/iphone.webp";
+import android from "./assets/android.webp";
 import iosStatus from "./assets/ios-status.svg";
 import androidStatus from "./assets/android-status.svg";
 import androidNav from "./assets/android-nav.svg";
