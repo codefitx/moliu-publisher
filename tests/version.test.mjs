@@ -51,3 +51,36 @@ test("every place that carries the version must agree with the manifest", () => 
   assert.match(invalid[0], /manifest\.json: "1\.0" is not a SemVer version/);
   assert.ok(invalid.length > 1);
 });
+
+test("prereleases stay out of versions.json while stable releases must be recorded", () => {
+  const beta = {
+    manifest: { version: "0.1.0-beta.1", minAppVersion: "1.15.0" },
+    pkg: { version: "0.1.0-beta.1" },
+    lock: { version: "0.1.0-beta.1", packages: { "": { version: "0.1.0-beta.1" } } },
+    versions: {},
+  };
+  assert.deepEqual(versionProblems(beta), []);
+  assert.deepEqual(
+    versionProblems({
+      manifest: { version: "0.2.0-beta.1", minAppVersion: "1.15.0" },
+      pkg: { version: "0.2.0-beta.1" },
+      lock: { version: "0.2.0-beta.1", packages: { "": { version: "0.2.0-beta.1" } } },
+      versions: { "0.1.0": "1.15.0" },
+    }),
+    [],
+  );
+  const betaInVersions = versionProblems({ ...beta, versions: { "0.1.0-beta.1": "1.15.0" } });
+  assert.equal(betaInVersions.length, 1);
+  assert.match(betaInVersions[0], /prerelease 0\.1\.0-beta\.1/);
+  const staleBeta = versionProblems({
+    manifest: { version: "0.1.0", minAppVersion: "1.15.0" },
+    pkg: { version: "0.1.0" },
+    lock: { version: "0.1.0", packages: { "": { version: "0.1.0" } } },
+    versions: { "0.1.0-beta.1": "1.15.0", "0.1.0": "1.15.0" },
+  });
+  assert.equal(staleBeta.length, 1);
+  assert.match(staleBeta[0], /prerelease 0\.1\.0-beta\.1/);
+  const newerStable = versionProblems({ ...beta, versions: { "0.1.0": "1.15.0" } });
+  assert.equal(newerStable.length, 1);
+  assert.match(newerStable[0], /0\.1\.0, which is newer/);
+});

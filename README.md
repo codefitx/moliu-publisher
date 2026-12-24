@@ -97,24 +97,41 @@ npm run licenses   # 核对打进 main.js 的第三方包许可证
 
 | 阶段 | 版本 | 规则 |
 | --- | --- | --- |
-| 内部开发 | `0.0.x` | 只装在自己的库里验证，不对外发布 |
-| 公开测试 | `0.x.0` | 每个 `x` 对应一个功能里程碑，修复用 `0.x.y` |
-| 收费首发 | `1.0.0` | |
+| 内部开发 | `0.0.x` | 仅在本地自用库验证，不打 Tag、不写入公开 `versions.json` |
+| 预发布验证 | `0.x.0-beta.N` / `1.0.0-rc.N` | 小范围验证真机与微信后台；发布为 GitHub Pre-release，不写入 `versions.json` |
+| 公开测试 | `0.x.0` / `0.x.y` | 功能里程碑 `+0.1.0`，修复 `+0.0.1`；写入 `versions.json` 并发布正式 Release |
+| 首个稳定版 | `1.0.0` | 核心流程在 Obsidian 实机与公众号后台均验收稳定 |
 | 之后 | 严格 SemVer | 破坏性变更 `+1.0.0`，新功能 `+0.1.0`，修复 `+0.0.1` |
 
 对插件来说，破坏性变更指已保存的排版或设置无法原地升级，或者命令、视图标识变化导致用户需要重新学习操作。版本号只能向前：装过较高编号的库，在编号超过它之前不会收到更新。
 
-版本号写在 5 个地方：`manifest.json`、`package.json`、`package-lock.json`、`versions.json` 和发布 tag。前 4 处用一条命令同步修改：
+版本号写在 `manifest.json`、`package.json`、`package-lock.json`、发布 tag 以及（仅正式/公测版）`versions.json` 中。前 3 处（正式版同时更新 `versions.json`）用一条命令同步修改：
 
 ```bash
-npm run set-version -- 0.0.1
+npm run set-version -- 0.1.0-beta.1
 ```
 
-它会把当前 `minAppVersion` 登记进 `versions.json`，`npm run check` 会校验这 4 处一致。
+`npm run check` 会校验各处版本一致，并确保预发布版不会误写入 `versions.json`。
 
 ## 发布
 
-发布时确保 GitHub Release 的 tag 与 `manifest.json` 的 `version` 一致，并上传 `main.js`、`manifest.json`、`styles.css`，同时附带 `LICENSE` 与 `THIRD_PARTY_NOTICES.md`。仓库提供 `.github/workflows/release.yml`（先跑 `npm run check`，再生成 release 资产 + attestation）和 `versions.json`；`.github/workflows/ci.yml` 在 push/PR 上运行 `npm run check`。
+所有发布 tag 均从 `main` 上 CI 全绿的提交打出，遵循以下约定：
+
+- **Tag 命名**：必须与 `manifest.json` 的 `version` 完全一致，**禁止加 `v` 前缀**（如 `0.1.0-beta.1`、`0.1.0`）。
+- **附注标签与不可变性**：使用 `git tag -a <version> -m "Release <version>"`；tag 推送后永不删除重打，有问题直接发下一个号。
+- **独立发版提交**：
+
+```bash
+npm run set-version -- <version>
+npm run check
+git commit -am "chore(release): <version>"
+git tag -a <version> -m "Release <version>"
+git push origin main --follow-tags
+```
+
+推送符合严格 SemVer 形式的 tag 会触发 `.github/workflows/release.yml`：校验 tag 与 `manifest.json` 一致后运行 `npm run check`，为 `main.js`、`manifest.json`、`styles.css`、`LICENSE`、`THIRD_PARTY_NOTICES.md` 生成 SLSA attestation，并创建带自动变更说明的 **Draft Release**（含 `-beta` / `-rc` 等预发布标识的 tag 自动标记为 Pre-release）。人工复核资产与说明后再在 GitHub 上点击 Publish。`.github/workflows/ci.yml` 在 push/PR 上运行 `npm run check`。
+
+上架 Obsidian 官方社区目录后，如仍需通过 BRAT 发布 beta 版本，请改用根目录 `manifest-beta.json` 搭配 GitHub Pre-release，不改动稳定版 `manifest.json`。
 
 ## 许可
 

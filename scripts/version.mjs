@@ -53,24 +53,32 @@ export function compareVersions(first, second) {
 export function versionProblems({ manifest, pkg, lock, versions }) {
   const problems = [];
   const current = manifest.version;
-  if (!parseVersion(current)) problems.push(`manifest.json: "${current}" is not a SemVer version`);
+  const parsed = parseVersion(current);
+  if (!parsed) problems.push(`manifest.json: "${current}" is not a SemVer version`);
   if (pkg.version !== current) problems.push(`package.json has ${pkg.version}, manifest.json has ${current}`);
   if (lock.version !== current || lock.packages?.[""]?.version !== current) problems.push(`package-lock.json has ${lock.version}, manifest.json has ${current}`);
   for (const [released, minimum] of Object.entries(versions)) {
     // Obsidian serves the newest compatible entry, so a stale higher one points at a release that does not exist.
-    if (!parseVersion(released)) problems.push(`versions.json: "${released}" is not a SemVer version`);
-    else if (parseVersion(current) && compareVersions(released, current) > 0) problems.push(`versions.json lists ${released}, which is newer than manifest.json ${current}`);
+    const parsedReleased = parseVersion(released);
+    if (!parsedReleased) problems.push(`versions.json: "${released}" is not a SemVer version`);
+    else {
+      if (parsedReleased.prerelease.length) problems.push(`versions.json lists prerelease ${released}; only stable releases belong in versions.json`);
+      if (parsed && compareVersions(released, current) > 0) problems.push(`versions.json lists ${released}, which is newer than manifest.json ${current}`);
+    }
     if (!parseVersion(minimum)) problems.push(`versions.json maps ${released} to "${minimum}", which is not a SemVer version`);
   }
-  if (!(current in versions)) problems.push(`versions.json has no entry for ${current}`);
-  else if (versions[current] !== manifest.minAppVersion) {
-    problems.push(`versions.json maps ${current} to ${versions[current]}, but manifest.json requires ${manifest.minAppVersion}`);
+  if (!parsed?.prerelease.length) {
+    if (!(current in versions)) problems.push(`versions.json has no entry for ${current}`);
+    else if (versions[current] !== manifest.minAppVersion) {
+      problems.push(`versions.json maps ${current} to ${versions[current]}, but manifest.json requires ${manifest.minAppVersion}`);
+    }
   }
   return problems;
 }
 
 function setVersion(next) {
-  if (!parseVersion(next)) throw new Error(`"${next}" is not a SemVer version such as 1.2.3 or 0.3.0-beta.1`);
+  const parsedNext = parseVersion(next);
+  if (!parsedNext) throw new Error(`"${next}" is not a SemVer version such as 1.2.3 or 0.3.0-beta.1`);
   const manifest = read("manifest");
   const order = compareVersions(next, manifest.version);
   // Reverting a number would leave installed copies "newer" than every later release.
@@ -79,8 +87,13 @@ function setVersion(next) {
   const pkg = read("pkg"), lock = read("lock"), versions = read("versions");
   manifest.version = next; pkg.version = next; lock.version = next;
   if (lock.packages?.[""]) lock.packages[""].version = next;
+  write("manifest", manifest); write("pkg", pkg); write("lock", lock);
+  if (parsedNext.prerelease.length) {
+    process.stdout.write(`Version ${next} (prerelease) written to manifest.json, package.json and package-lock.json; versions.json left unchanged (requires Obsidian ${manifest.minAppVersion}).\n`);
+    return;
+  }
   versions[next] = manifest.minAppVersion;
-  write("manifest", manifest); write("pkg", pkg); write("lock", lock); write("versions", sorted(versions));
+  write("versions", sorted(versions));
   process.stdout.write(`Version ${next} written to manifest.json, package.json, package-lock.json and versions.json (requires Obsidian ${manifest.minAppVersion}).\n`);
 }
 
