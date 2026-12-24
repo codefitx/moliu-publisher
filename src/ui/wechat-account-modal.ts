@@ -88,6 +88,9 @@ export class WechatAccountModal extends Modal {
   }
 
   private client(appId: string, secret: string): WechatClient {
+    if (appId === this.plugin.settings.wechatAppId.trim() && secret === this.plugin.getWechatSecret()) {
+      return this.plugin.getWechatClient(appId, secret);
+    }
     return new WechatClient({ appId, secret, transport: (request) => requestUrl(request) });
   }
 

@@ -39,9 +39,16 @@ test("HTTP, localhost and private network URLs stop before download", async () =
     "https://[fc00::1]/a.png",
     "https://[fe80::1]/a.png",
     "https://[::ffff:127.0.0.1]/a.png",
-    // Documentation and relay ranges are not real hosts either.
+    // Documentation (RFC 5737), IETF protocol assignments and relay ranges.
+    "https://192.0.0.1/a.png",
+    "https://192.0.2.5/a.png",
+    "https://198.51.100.5/a.png",
     "https://203.0.113.5/a.png",
     "https://192.88.99.1/a.png",
+    // IPv6 documentation, discard and NAT64 wrapping private IPv4.
+    "https://[2001:db8::1]/a.png",
+    "https://[100::1]/a.png",
+    "https://[64:ff9b::127.0.0.1]/a.png",
   ];
   for (const url of blocked) await assert.rejects(fetchRemoteImage(url, transport), /本机或私网/);
   assert.equal(calls, 0);
@@ -51,6 +58,10 @@ test("address problems are reported without a request and acceptable ones pass",
   assert.equal(remoteImageIssue("https://example.com/a.png"), null);
   assert.equal(remoteImageIssue("https://example.com:443/a.png"), null);
   assert.equal(remoteImageIssue("https://8.8.8.8/a.png"), null);
+  // Real public addresses inside the same /16 as RFC 5737/6890 /24 ranges must pass.
+  assert.equal(remoteImageIssue("https://203.0.1.5/a.png"), null);
+  assert.equal(remoteImageIssue("https://198.51.1.5/a.png"), null);
+  assert.equal(remoteImageIssue("https://192.0.78.24/a.png"), null);
   // Protocol-relative images are transferred over HTTPS.
   assert.equal(remoteImageIssue("//images.example.net/a.png"), null);
   assert.match(remoteImageIssue("http://example.com/a.png"), /HTTPS/);

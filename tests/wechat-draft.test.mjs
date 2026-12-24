@@ -236,3 +236,17 @@ test("a missing remote draft is recreated after the update reports 40007", async
   assert.equal(saved.mediaId, "NEW_DRAFT");
   assert.equal(creates, 1);
 });
+
+test("author length error reports the trimmed length", async () => {
+  const fake = client();
+  await assert.rejects(prepareDraft({
+    title: "标题",
+    author: `  ${"作".repeat(17)}  `,
+    html: "<section><p>正文</p></section>",
+    plainText: "正文",
+    images: [],
+    coverBytes: new Uint8Array([1]).buffer,
+    coverMime: "image/png",
+    client: fake,
+  }), /作者 17 字/);
+});

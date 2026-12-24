@@ -185,9 +185,11 @@ export class WechatClient {
       return await this.requestJson(withToken(url, token), method, body, contentType);
     } catch (error) {
       if (error instanceof WechatApiError && (error.code === 40001 || error.code === 42001)) {
-        this.token = "";
-        this.expiresAt = 0;
-        const fresh = await this.getAccessToken(true);
+        if (this.token === token) {
+          this.token = "";
+          this.expiresAt = 0;
+        }
+        const fresh = await this.getAccessToken(this.token === "");
         return this.requestJson(withToken(url, fresh), method, body, contentType);
       }
       throw error;
@@ -212,7 +214,7 @@ export class WechatClient {
     }
     if (!data) throw new WechatApiError(`微信接口返回了无法解析的响应（HTTP ${response.status}）。`, undefined, undefined, unknownResult);
     if (typeof data.errcode === "number" && data.errcode !== 0) throw toWechatError(data);
-    if (response.status >= 400) throw new WechatApiError(`微信接口请求失败（HTTP ${response.status}）。`);
+    if (response.status >= 400) throw new WechatApiError(`微信接口请求失败（HTTP ${response.status}）。`, undefined, undefined, unknownResult && response.status >= 500);
     return data;
   }
 

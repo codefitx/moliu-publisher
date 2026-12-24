@@ -159,6 +159,21 @@ test("long code lines and wide tables are reported", () => {
   assert.ok(found.includes("table:wide:5"));
 });
 
+test("nested code fences keep the outer fence open so inner tables are not flagged", () => {
+  const markdown = [
+    "````md",
+    "```js",
+    "const x = 1;",
+    "```",
+    "| a | b | c | d | e |",
+    "| --- | --- | --- | --- | --- |",
+    "| 1 | 2 | 3 | 4 | 5 |",
+    "````",
+  ].join("\n");
+  const found = ids(runPreflight({ ...base, markdown }));
+  assert.ok(!found.some((id) => id.startsWith("table:wide")), found.join(","));
+});
+
 test("Mermaid diagrams are not reported as long code lines", () => {
   const markdown = ["```mermaid", `graph LR; A --> ${"B".repeat(120)}`, "```"].join("\n");
   const found = ids(runPreflight({ ...base, markdown }));

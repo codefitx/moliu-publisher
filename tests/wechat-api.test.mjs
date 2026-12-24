@@ -196,3 +196,62 @@ test("network interruption during draft creation is marked as an unknown result"
     return true;
   });
 });
+
+test("HTTP 5xx JSON response during draft creation is marked as an unknown result", async () => {
+  const client = new WechatClient({
+    appId: "wx-test",
+    secret: "secret",
+    transport: async (request) => {
+      if (request.url.includes("/cgi-bin/token")) return response({ access_token: "T", expires_in: 7200 });
+      return response({ message: "upstream timeout" }, 502);
+    },
+  });
+  await assert.rejects(client.createDraft(article()), (error) => {
+    assert.ok(error instanceof WechatApiError);
+    assert.equal(error.unknownResult, true);
+    assert.match(error.message, /HTTP 502/);
+    return true;
+  });
+});
+
+test("concurrent 40001 responses refresh the access token only once", async () => {
+  let tokenRequests = 0;
+  let releaseSecond;
+  const secondGate = new Promise((resolve) => { releaseSecond = resolve; });
+  let uploadCalls = 0;
+  const client = new WechatClient({
+    appId: "wx-test",
+    secret: "secret",
+    transport: async (request) => {
+      if (request.url.includes("/cgi-bin/token")) {
+        tokenRequests += 1;
+        return response({ access_token: `TOKEN_${tokenRequests}`, expires_in: 7200 });
+      }
+      uploadCalls += 1;
+      if (request.url.includes("access_token=TOKEN_1")) {
+        if (uploadCalls === 2) {
+          releaseSecond();
+          await Promise.resolve();
+        } else {
+          await secondGate;
+        }
+        return response({ errcode: 40001, errmsg: "invalid credential" });
+      }
+      return response({ url: "https://mmbiz.qpic.cn/ok.png" });
+    },
+  });
+  const results = await Promise.all([
+    client.uploadContentImage(new Uint8Array([1]), "image/png"),
+    client.uploadContentImage(new Uint8Array([2]), "image/png"),
+  ]);
+  assert.deepEqual(results, ["https://mmbiz.qpic.cn/ok.png", "https://mmbiz.qpic.cn/ok.png"]);
+  assert.equal(tokenRequests, 2);
+});
+
+test("public IP detection accepts real public addresses next to RFC 5737/6890 /24 ranges", async () => {
+  for (const answer of ["203.0.1.5", "198.51.1.5", "192.0.78.24"]) {
+    const fake = transportWith([{ access_token: "T", expires_in: 7200 }, { ip: answer }]);
+    const client = new WechatClient({ appId: "wx-test", secret: "secret", transport: fake.transport });
+    assert.equal(await client.detectPublicIp(), answer);
+  }
+});

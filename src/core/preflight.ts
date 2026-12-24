@@ -248,30 +248,32 @@ function checkCodeAndTables(markdown: string, issues: PreflightIssue[]): void {
   const lines = markdown.split("\n");
   const frontmatterMatch = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(markdown);
   const frontmatterLines = frontmatterMatch ? frontmatterMatch[0].split("\n").length - (frontmatterMatch[0].endsWith("\n") ? 1 : 0) : 0;
-  let inFence = false;
-  let fenceStart = 0;
-  let fenceIsMermaid = false;
+  let fence: { char: string; length: number; start: number; mermaid: boolean } | null = null;
   let longLines: number[] = [];
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
     if (index < frontmatterLines) continue;
-    if (/^ {0,3}(?:`{3,}|~{3,})/.test(line)) {
-      if (inFence) {
-        if (longLines.length && !fenceIsMermaid) {
-          push(issues, { id: `code:long:${fenceStart}`, group: "structure", severity: "info", title: `代码块有 ${longLines.length} 行超过 100 字符`, detail: `从第 ${longLines[0]} 行开始。手机端会折行，建议拆成短行。`, line: longLines[0], action: "source" });
+    if (fence) {
+      const closing = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
+      if (closing && closing[1][0] === fence.char && closing[1].length >= fence.length) {
+        if (longLines.length && !fence.mermaid) {
+          push(issues, { id: `code:long:${fence.start}`, group: "structure", severity: "info", title: `代码块有 ${longLines.length} 行超过 100 字符`, detail: `从第 ${longLines[0]} 行开始。手机端会折行，建议拆成短行。`, line: longLines[0], action: "source" });
         }
-        inFence = false;
-        fenceIsMermaid = false;
+        fence = null;
         longLines = [];
-      } else {
-        inFence = true;
-        fenceStart = index + 1;
-        fenceIsMermaid = /^ {0,3}(?:`{3,}|~{3,})\s*mermaid\b/i.test(line);
+      } else if (!fence.mermaid && [...line].length > 100) {
+        longLines.push(index + 1);
       }
       continue;
     }
-    if (inFence) {
-      if (!fenceIsMermaid && [...line].length > 100) longLines.push(index + 1);
+    const opening = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (opening && (opening[1][0] !== "`" || !opening[2].includes("`"))) {
+      fence = {
+        char: opening[1][0],
+        length: opening[1].length,
+        start: index + 1,
+        mermaid: /^\s*mermaid\b/i.test(opening[2]),
+      };
       continue;
     }
     if (!line.includes("|")) continue;
@@ -286,8 +288,8 @@ function checkCodeAndTables(markdown: string, issues: PreflightIssue[]): void {
       push(issues, { id: `table:long:${index + 1}`, group: "structure", severity: "info", title: "表格里有很长的连续英文", detail: `第 ${index + 1} 行。长单词可能把相邻列挤窄，建议加空格或拆行。`, line: index + 1, action: "source" });
     }
   }
-  if (inFence && longLines.length && !fenceIsMermaid) {
-    push(issues, { id: `code:long:${fenceStart}`, group: "structure", severity: "info", title: `代码块有 ${longLines.length} 行超过 100 字符`, detail: `从第 ${longLines[0]} 行开始。手机端会折行，建议拆成短行。`, line: longLines[0], action: "source" });
+  if (fence && longLines.length && !fence.mermaid) {
+    push(issues, { id: `code:long:${fence.start}`, group: "structure", severity: "info", title: `代码块有 ${longLines.length} 行超过 100 字符`, detail: `从第 ${longLines[0]} 行开始。手机端会折行，建议拆成短行。`, line: longLines[0], action: "source" });
   }
 }
 

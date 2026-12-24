@@ -1,9 +1,10 @@
-import { addIcon, removeIcon, Notice, Plugin, PluginSettingTab, type App, type SettingDefinitionItem, type WorkspaceLeaf } from "obsidian";
+import { addIcon, removeIcon, Notice, Plugin, PluginSettingTab, requestUrl, type App, type SettingDefinitionItem, type WorkspaceLeaf } from "obsidian";
 import { DEFAULT_SETTINGS, type ArticleDraft, type PublisherSettings } from "./types";
 import { EditorialWorkspaceView, WORKSPACE_VIEW_TYPE } from "./ui/workspace-view";
 import { publisherThemes } from "./themes";
 import { newDraft, pruneCoverMedia, readDraft, readSettings, record, SaveQueue } from "./core/drafts";
 import { chooseFollowFile } from "./core/follow";
+import { WechatClient } from "./core/wechat-api";
 import { brandIconSvg, MOLIU_ICON } from "./ui/brand";
 import { WechatAccountModal } from "./ui/wechat-account-modal";
 
@@ -14,6 +15,19 @@ export default class EditorialPublisherPlugin extends Plugin {
 
   drafts: Record<string, ArticleDraft> = Object.create(null) as Record<string, ArticleDraft>;
   private writes = new SaveQueue();
+  private wechatClient: { key: string; client: WechatClient } | null = null;
+
+  getWechatClient(appId: string, secret: string): WechatClient {
+    const trimmedId = appId.trim(), trimmedSecret = secret.trim();
+    const key = `${trimmedId}\u0000${trimmedSecret}`;
+    if (this.wechatClient?.key === key) return this.wechatClient.client;
+    const client = new WechatClient({ appId: trimmedId, secret: trimmedSecret, transport: (request) => requestUrl(request) });
+    this.wechatClient = { key, client };
+    return client;
+  }
+  clearWechatClient(): void {
+    this.wechatClient = null;
+  }
 
   getDraft(path: string): ArticleDraft {
     return this.drafts[path] ?? newDraft(this.settings);
@@ -53,6 +67,7 @@ export default class EditorialPublisherPlugin extends Plugin {
       else this.app.secretStorage.setSecret(WECHAT_SECRET_ID, "");
     }
     this.settings = { ...this.settings, wechatAppId: appId.trim(), wechatAccountId: accountId.trim() };
+    this.clearWechatClient();
     await this.persist();
   }
   openSettings(id = this.manifest.id): void {
@@ -66,6 +81,7 @@ export default class EditorialPublisherPlugin extends Plugin {
     await this.loadSettings();
     addIcon(MOLIU_ICON, brandIconSvg());
     this.register(() => removeIcon(MOLIU_ICON));
+    this.register(() => this.clearWechatClient());
     this.registerView(WORKSPACE_VIEW_TYPE, (leaf) => new EditorialWorkspaceView(leaf, this));
     this.addRibbonIcon(MOLIU_ICON, "打开墨流排版", () => void this.openSidebar().catch((error: unknown) => this.reportError(error)));
     this.addCommand({ id: "open-sidebar", name: "打开墨流排版", callback: () => void this.openSidebar().catch((error: unknown) => this.reportError(error)) });
@@ -130,14 +146,21 @@ export default class EditorialPublisherPlugin extends Plugin {
     });
     this.addSettingTab(new EditorialSettingTab(this.app, this));
     this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
+      let changed = false;
       if (this.drafts[oldPath]) {
         this.drafts[file.path] = this.drafts[oldPath]; delete this.drafts[oldPath];
+        changed = true;
       }
-      for (const draft of Object.values(this.drafts)) if (draft.coverPath === oldPath) draft.coverPath = file.path;
+      for (const draft of Object.values(this.drafts)) {
+        if (draft.coverPath === oldPath) {
+          draft.coverPath = file.path;
+          changed = true;
+        }
+      }
       for (const leaf of this.app.workspace.getLeavesOfType(WORKSPACE_VIEW_TYPE)) {
         if (leaf.view instanceof EditorialWorkspaceView) leaf.view.handleRename(oldPath, file.path);
       }
-      void this.persist().catch((error: unknown) => this.reportError(error));
+      if (changed) void this.persist().catch((error: unknown) => this.reportError(error));
     }));
     this.registerEvent(this.app.workspace.on("file-open", (file) => {
       if (!file || file.extension !== "md") return;
@@ -211,8 +234,11 @@ export default class EditorialPublisherPlugin extends Plugin {
     return { leaf, existed: Boolean(existing) };
   }
 
-  private sideOf(leaf: WorkspaceLeaf): "right" | "main" {
-    return leaf.getRoot() === this.app.workspace.rightSplit ? "right" : "main";
+  private sideOf(leaf: WorkspaceLeaf): "right" | "main" | "other" {
+    const root = leaf.getRoot();
+    if (root === this.app.workspace.rightSplit) return "right";
+    if (root === this.app.workspace.rootSplit) return "main";
+    return "other";
   }
 
   async loadSettings(): Promise<void> {

@@ -8,6 +8,7 @@ import type { ArticleImage } from "../types";
 export { findMermaidBlocks, type MermaidBlock } from "./markdown";
 
 let mermaidLoader: Promise<typeof import("mermaid")["default"]> | null = null;
+let mermaidRenderSeq = 0;
 const mermaidWrites = new Map<string, Promise<string>>();
 const MERMAID_CACHE_VERSION = "mermaid-12.4.1-elk-neutral-strict-white-v1";
 
@@ -97,12 +98,21 @@ async function localImageDataUrl(app: App, file: TFile): Promise<string | null> 
   return cachedDataUrl(app, file, () => kind === "svg" ? svgToDataUrl(app, file) : fileToDataUrl(app, file));
 }
 
+function svgLength(value: string | null, fallback: number): number {
+  if (!value || value.includes("%")) return fallback;
+  const parsed = Number.parseFloat(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
 function diagramDimensions(svg: string): { width: number; height: number } {
   const document = new DOMParser().parseFromString(svg, "image/svg+xml");
   const root = document.documentElement;
   const viewBox = root.getAttribute("viewBox")?.trim().split(/[\s,]+/).map(Number);
-  const width = viewBox?.[2] || Number.parseFloat(root.getAttribute("width") || "800");
-  const height = viewBox?.[3] || Number.parseFloat(root.getAttribute("height") || "600");
+  if (viewBox && viewBox.length >= 4 && Number.isFinite(viewBox[2]) && Number.isFinite(viewBox[3]) && viewBox[2] > 0 && viewBox[3] > 0) {
+    return { width: Math.ceil(viewBox[2]), height: Math.ceil(viewBox[3]) };
+  }
+  const width = svgLength(root.getAttribute("width"), 800);
+  const height = svgLength(root.getAttribute("height"), 600);
   return { width: Math.ceil(width), height: Math.ceil(height) };
 }
 
@@ -132,7 +142,7 @@ async function writeMermaidDiagram(app: App, file: TFile, block: MermaidBlock, f
   const mermaid = await loadMermaid();
   let svg: string;
   try {
-    const rendered = await mermaid.render(`moliu-${contentHash(block.code)}-${Date.now()}`, block.code);
+    const rendered = await mermaid.render(`moliu-${contentHash(block.code)}-${++mermaidRenderSeq}`, block.code);
     svg = rendered.svg;
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
@@ -150,23 +160,28 @@ async function writeMermaidDiagram(app: App, file: TFile, block: MermaidBlock, f
   return path;
 }
 
-async function renderMermaids(app: App, file: TFile, content: string): Promise<{ content: string; assets: string[] }> {
+async function renderMermaids(app: App, file: TFile, content: string): Promise<{ content: string; assets: string[]; mermaidData: Map<string, string> }> {
   const blocks = findMermaidBlocks(content);
-  if (!blocks.length) return { content, assets: [] };
+  const mermaidData = new Map<string, string>();
+  if (!blocks.length) return { content, assets: [], mermaidData };
   const folder = await attachmentFolder(app, file.path);
   const assets: string[] = [];
   let markdown = "", cursor = 0;
-  for (const block of blocks) {
+  for (let index = 0; index < blocks.length; index += 1) {
+    const block = blocks[index];
     const path = await saveMermaidDiagram(app, folder, file, block);
     const diagramFile = app.vault.getFileByPath(path);
     if (!(diagramFile instanceof TFile)) {
       throw new Error(`无法读取生成的 Mermaid 图片：${path}`);
     }
     if (!assets.includes(path)) assets.push(path);
-    markdown += content.slice(cursor, block.start) + `${block.prefix}![Mermaid 图表](${await fileToDataUrl(app, diagramFile)})${block.full.endsWith("\n") ? "\n" : ""}`;
+    const dataUrl = (await localImageDataUrl(app, diagramFile)) ?? await fileToDataUrl(app, diagramFile);
+    const placeholder = `moliu-mermaid:${index}`;
+    mermaidData.set(placeholder, dataUrl);
+    markdown += content.slice(cursor, block.start) + `${block.prefix}![Mermaid 图表](${placeholder})${block.full.endsWith("\n") ? "\n" : ""}`;
     cursor = block.end;
   }
-  return { content: markdown + content.slice(cursor), assets };
+  return { content: markdown + content.slice(cursor), assets, mermaidData };
 }
 
 export async function prepareAssets(app: App, file: TFile, content: string): Promise<{ content: string; assets: string[]; images: ArticleImage[]; imageSources: Record<string, string> }> {
@@ -175,6 +190,13 @@ export async function prepareAssets(app: App, file: TFile, content: string): Pro
   const imageSources: Record<string, string> = Object.create(null) as Record<string, string>;
   const loaded = new Map<string, Pick<ArticleImage, "dataUrl" | "issue" | "source">>();
   for (const ref of imageReferences(rendered.content)) {
+    const mermaidUrl = rendered.mermaidData.get(ref.source);
+    if (mermaidUrl) {
+      const image: ArticleImage = { number: images.length + 1, label: ref.label || `图片 ${images.length + 1}`, source: mermaidUrl, kind: "embedded", dataUrl: mermaidUrl };
+      imageSources[ref.source] = mermaidUrl;
+      images.push(image);
+      continue;
+    }
     const kind = imageLocation(ref.source);
     if (ref.wiki && kind === "local" && !/\.(?:png|jpe?g|gif|webp|svg|avif|bmp|tiff?)(?:#.*)?$/i.test(ref.source)) {
       let link = ref.source;

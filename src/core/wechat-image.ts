@@ -5,14 +5,16 @@ export interface NormalizedWechatImage {
 }
 
 export const WECHAT_IMAGE_LIMIT = 1024 * 1024;
+export const WECHAT_COVER_LIMIT = 10 * 1024 * 1024;
 
-export async function normalizeWechatImage(bytes: Uint8Array, mime: string): Promise<NormalizedWechatImage> {
+export async function normalizeWechatImage(bytes: Uint8Array, mime: string, limit = WECHAT_IMAGE_LIMIT): Promise<NormalizedWechatImage> {
   const sourceMime = mime.toLowerCase();
-  if ((sourceMime === "image/png" || sourceMime === "image/jpeg") && bytes.byteLength < WECHAT_IMAGE_LIMIT) {
+  if ((sourceMime === "image/png" || sourceMime === "image/jpeg") && bytes.byteLength < limit) {
     return { bytes, mime: sourceMime, transformed: false };
   }
+  const limitLabel = `${Math.round(limit / (1024 * 1024))} MB`;
   if (typeof createImageBitmap !== "function") {
-    throw new Error("当前环境无法转换图片，请把图片另存为小于 1 MB 的 PNG 或 JPEG。");
+    throw new Error(`当前环境无法转换图片，请把图片另存为小于 ${limitLabel} 的 PNG 或 JPEG。`);
   }
   let bitmap: ImageBitmap;
   try {
@@ -43,13 +45,13 @@ export async function normalizeWechatImage(bytes: Uint8Array, mime: string): Pro
         for (const quality of qualities) {
           const blob = await canvasBlob(canvas, format, quality);
           if (!blob || !blob.size) continue;
-          if (blob.size < WECHAT_IMAGE_LIMIT) {
+          if (blob.size < limit) {
             return { bytes: new Uint8Array(await blob.arrayBuffer()), mime: format, transformed: true };
           }
         }
       }
     }
-    throw new Error("图片转换后仍超过 1 MB，请缩小尺寸或降低分辨率后重试。");
+    throw new Error(`图片转换后仍超过 ${limitLabel}，请缩小尺寸或降低分辨率后重试。`);
   } finally {
     bitmap.close();
   }

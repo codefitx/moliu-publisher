@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
 import { readFileSync } from "node:fs";
 import { finalizeWechatHtml } from "../src/core/wechat-html.ts";
-import { findMermaidBlocks, imageReferences, plainTextFromHtml, renderDocument, renderInlineHtml } from "../src/core/markdown.ts";
+import { findMermaidBlocks, imageReferences, plainTextFromHtml, renderDocument, renderInlineHtml, stripTitleWithMap } from "../src/core/markdown.ts";
 import { publisherThemes } from "../src/themes/index.ts";
 
 const dom = new JSDOM();
@@ -265,6 +265,8 @@ test('Mermaid discovery uses real fences and preserves exact source ranges', () 
   assert.ok(blocks[1].start > source.indexOf('````\n'));
   assert.deepEqual(findMermaidBlocks('    ```mermaid\n    A-->B\n    ```'), []);
   assert.equal(findMermaidBlocks('```mermaid\r\nA-->B\r\n```')[0].code, 'A-->B');
+  assert.equal(findMermaidBlocks('```Mermaid\nA-->B\n```').length, 1);
+  assert.equal(findMermaidBlocks('```MERMAID\nA-->B\n```').length, 1);
 });
 
 test('ordinary links stay clickable; unsafe URLs and raw HTML cannot become executable', () => {
@@ -336,7 +338,27 @@ test('a top or bottom margin declared with !important or as a longhand is cleare
   const styleOf = (tag, source) => parse(renderDocument(source, '', '', '', '', '', styles, bare)).querySelector(tag).getAttribute('style');
   assert.match(styleOf('blockquote', '> 引用\n\n正文'), /margin:\s*0px 0px 36px\s*!important/);
   assert.match(styleOf('blockquote', '正文\n\n> 引用'), /margin:\s*36px 0px 0px\s*!important/);
-  // jsdom re-serializes longhands without their priority, so it is optional here.
-  assert.match(styleOf('hr', '---\n\n正文'), /margin-top:\s*0px(?:\s*!important)?;\s*margin-bottom:\s*12px(?:\s*!important)?;/);
-  assert.match(styleOf('hr', '正文\n\n---'), /margin-top:\s*30px(?:\s*!important)?;\s*margin-bottom:\s*0px(?:\s*!important)?;/);
+  assert.match(styleOf('hr', '---\n\n正文'), /margin-top:\s*0px\s*!important;\s*margin-bottom:\s*12px;/);
+  assert.match(styleOf('hr', '正文\n\n---'), /margin-top:\s*30px\s*!important;\s*margin-bottom:\s*0px;/);
+});
+
+test('stripTitleWithMap preserves exact 1-based source line numbers when H1 is not at the start', () => {
+  const source = [
+    '---',
+    'title: meta',
+    '---',
+    '导语第一行',
+    '',
+    '# 正文标题',
+    '',
+    '正文第一行',
+  ].join('\n');
+  const { body, lineMap } = stripTitleWithMap(source);
+  const lines = body.split('\n');
+  assert.equal(lines[0], '导语第一行');
+  assert.equal(lineMap[0], 4);
+  assert.equal(lines[2], '');
+  assert.equal(lineMap[2], 7);
+  assert.equal(lines[3], '正文第一行');
+  assert.equal(lineMap[3], 8);
 });

@@ -31,7 +31,10 @@ const result = await build({
       return { contents: `
         export const contentHash = value => "test-hash";
         export const slugify = value => "test-slug";
-        export const svgToPng = async () => new Uint8Array([1, 2, 3]).buffer;
+        export const svgToPng = async (svg, width, height) => {
+          globalThis.__moliuSvgDimensions?.push({ width, height });
+          return new Uint8Array([1, 2, 3]).buffer;
+        };
       ` };
     });
   }}],
@@ -241,5 +244,65 @@ test('Mermaid initialization failures are retryable and rendering errors are act
     else globalThis.__moliuMermaidInitialize = previousInitialize;
     if (previousRender === undefined) delete globalThis.__moliuMermaidRender;
     else globalThis.__moliuMermaidRender = previousRender;
+  }
+});
+
+test('percentage SVG dimensions without viewBox fall back to 800x600', async () => {
+  const recorded = [];
+  const previousParser = globalThis.DOMParser;
+  const previousDims = globalThis.__moliuSvgDimensions;
+  globalThis.__moliuSvgDimensions = recorded;
+  globalThis.DOMParser = class {
+    parseFromString() {
+      return {
+        documentElement: {
+          getAttribute: name => name === 'width' || name === 'height' ? '100%' : null,
+        },
+      };
+    }
+  };
+  try {
+    const prepared = await prepareAssets(app(), note, '![[icon.svg]]\n');
+    assert.equal(prepared.images[0].dataUrl, 'data:image/png;base64,AQID');
+    assert.deepEqual(recorded, [{ width: 800, height: 600 }]);
+  } finally {
+    if (previousParser === undefined) delete globalThis.DOMParser;
+    else globalThis.DOMParser = previousParser;
+    if (previousDims === undefined) delete globalThis.__moliuSvgDimensions;
+    else globalThis.__moliuSvgDimensions = previousDims;
+  }
+});
+
+test('cached Mermaid PNGs are read once and referenced via lightweight placeholders', async () => {
+  const files = new Map();
+  let binaryReads = 0;
+  const localApp = app();
+  localApp.fileManager.getAvailablePathForAttachment = async name => `assets/${name}`;
+  localApp.vault.getFileByPath = path => files.get(path) ?? null;
+  localApp.vault.readBinary = async () => { binaryReads += 1; return new Uint8Array([1, 2, 3]); };
+  localApp.vault.createBinary = async path => {
+    const file = new globalThis.__MoliuTestFile();
+    Object.assign(file, { path, basename: path.split('/').pop()?.replace(/\.[^.]+$/, '') || path, extension: 'png', stat: { mtime: 1000, size: 3 } });
+    files.set(path, file);
+  };
+  const previousParser = globalThis.DOMParser;
+  globalThis.DOMParser = class {
+    parseFromString() {
+      return { documentElement: { getAttribute: name => name === 'viewBox' ? '0 0 10 10' : null } };
+    }
+  };
+  const source = '```mermaid\nflowchart LR\nA-->B\n```';
+  try {
+    const first = await prepareAssets(localApp, note, source);
+    const second = await prepareAssets(localApp, note, source);
+    assert.equal(binaryReads, 1);
+    assert.equal(first.content.includes('data:image/png;base64,'), false);
+    assert.equal(first.images[0].kind, 'embedded');
+    assert.equal(first.images[0].dataUrl, 'data:image/png;base64,AQID');
+    assert.equal(first.imageSources['moliu-mermaid:0'], 'data:image/png;base64,AQID');
+    assert.equal(second.images[0].dataUrl, first.images[0].dataUrl);
+  } finally {
+    if (previousParser === undefined) delete globalThis.DOMParser;
+    else globalThis.DOMParser = previousParser;
   }
 });

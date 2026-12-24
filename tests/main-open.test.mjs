@@ -60,8 +60,9 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 async function host() {
   const activeFile = { path: "note.md", basename: "note", extension: "md" };
-  const roots = { right: {}, main: {} };
-  const calls = { revealed: [], rightLeaves: 0, tabs: 0 };
+  const roots = { right: {}, main: {}, other: {} };
+  const calls = { revealed: [], rightLeaves: 0, tabs: 0, saves: 0 };
+  const vaultHandlers = new Map();
   let plugin;
   const workspace = {
     rightSplit: roots.right, rootSplit: roots.main, leaves: [],
@@ -100,10 +101,19 @@ async function host() {
     view.refresh = async () => { view.refreshes += 1; };
     return view;
   }
-  plugin = new MoliuPlugin({ workspace, vault: { on: () => ({}) } }, { id: "moliu-publisher" });
+  const vault = {
+    on(name, handler) {
+      if (!vaultHandlers.has(name)) vaultHandlers.set(name, []);
+      vaultHandlers.get(name).push(handler);
+      return {};
+    },
+    trigger(name, ...args) { for (const handler of vaultHandlers.get(name) || []) handler(...args); },
+  };
+  plugin = new MoliuPlugin({ workspace, vault }, { id: "moliu-publisher" });
+  plugin.saveData = async () => { calls.saves += 1; };
   await plugin.onload();
   return {
-    plugin, workspace, calls, activeFile,
+    plugin, workspace, vault, calls, activeFile,
     ribbon: plugin.ribbon[0],
     command: (id) => plugin.commands.find((entry) => entry.id === id),
     opened: (side) => { const leaf = addLeaf(side); leaf.type = WORKSPACE_VIEW_TYPE; leaf.view = workbench(leaf, { file: "old.md" }); return leaf; },
@@ -211,4 +221,39 @@ test("a missing right sidebar is reported and leaves nothing behind", async () =
   h.ribbon.callback(); await settle();
   assert.deepEqual(globalThis.__moliuNotices, ["墨流操作失败：无法打开右侧栏。"]);
   assert.equal(h.workspace.leaves.length, 0);
+});
+
+test("a workbench in another root (left sidebar or popout) moves to main or right", async () => {
+  const h = await host();
+  const old = h.opened("other");
+  h.command("open-workspace").callback(); await settle();
+  assert.equal(h.calls.tabs, 1);
+  assert.equal(old.detached, true);
+  assert.equal(h.workspace.leaves[0].side, "main");
+
+  const h2 = await host();
+  const old2 = h2.opened("other");
+  h2.command("open-sidebar").callback(); await settle();
+  assert.equal(h2.calls.rightLeaves, 1);
+  assert.equal(old2.detached, true);
+  assert.equal(h2.workspace.leaves[0].side, "right");
+});
+
+test("vault rename persists only when a tracked draft or cover is renamed", async () => {
+  const h = await host();
+  h.plugin.drafts["tracked.md"] = { ...h.plugin.getDraft("tracked.md"), coverPath: "covers/hero.png" };
+  h.vault.trigger("rename", { path: "unrelated-new.md" }, "unrelated.md");
+  await settle();
+  assert.equal(h.calls.saves, 0);
+
+  h.vault.trigger("rename", { path: "tracked-new.md" }, "tracked.md");
+  await settle();
+  assert.equal(h.calls.saves, 1);
+  assert.ok(h.plugin.drafts["tracked-new.md"]);
+  assert.equal(h.plugin.drafts["tracked.md"], undefined);
+
+  h.vault.trigger("rename", { path: "covers/hero-v2.png" }, "covers/hero.png");
+  await settle();
+  assert.equal(h.calls.saves, 2);
+  assert.equal(h.plugin.drafts["tracked-new.md"].coverPath, "covers/hero-v2.png");
 });

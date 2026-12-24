@@ -1,7 +1,7 @@
 import type { ArticleImage } from "../types";
 import { decodeImageData } from "./image-handoff";
 import { imageMime } from "./media";
-import { normalizeWechatImage } from "./wechat-image";
+import { normalizeWechatImage, WECHAT_COVER_LIMIT } from "./wechat-image";
 import { remoteImageIssue, type RemoteImage } from "./wechat-remote-image";
 import { validateArticleForDraft, WechatApiError, type WechatArticlePayload, type WechatClient } from "./wechat-api";
 
@@ -92,7 +92,8 @@ export async function prepareDraft(source: DraftSource): Promise<DraftPrepared> 
   const titleLength = [...source.title.trim()].length;
   if (!titleLength) throw new Error("标题不能为空。");
   if (titleLength > 32) throw new Error(`标题 ${titleLength} 字，公众号草稿接口上限 32 字，请缩短。`);
-  if (source.author.trim() && [...source.author.trim()].length > 16) throw new Error(`作者 ${[...source.author].length} 字，公众号草稿接口上限 16 字。`);
+  const authorLength = [...source.author.trim()].length;
+  if (authorLength > 16) throw new Error(`作者 ${authorLength} 字，公众号草稿接口上限 16 字。`);
 
   const document = new DOMParser().parseFromString(source.html, "text/html");
   const images = Array.from(document.querySelectorAll("img"));
@@ -240,34 +241,12 @@ export async function savePreparedDraft(source: DraftSaveSource): Promise<{ medi
 }
 
 async function normalizeDraftCover(bytes: ArrayBuffer, mime: string): Promise<{ bytes: Uint8Array; mime: string; hash: string }> {
-  const cover = await toPngIfWebp(new Uint8Array(bytes), mime);
+  const cover = await normalizeWechatImage(new Uint8Array(bytes), mime, WECHAT_COVER_LIMIT);
   const cryptoApi = window.crypto;
   if (!cryptoApi?.subtle) return { ...cover, hash: "" };
   const digest = await cryptoApi.subtle.digest("SHA-256", new Uint8Array(cover.bytes).buffer);
   const hash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
   return { ...cover, hash };
-}
-
-async function toPngIfWebp(bytes: Uint8Array, mime: string): Promise<{ bytes: Uint8Array; mime: string }> {
-  if (mime !== "image/webp") return { bytes, mime };
-  if (typeof document === "undefined" || typeof createImageBitmap !== "function") {
-    throw new Error("当前环境无法把 WebP 转为 PNG，请另存为 PNG 或 JPEG 后重试。");
-  }
-  const bitmap = await createImageBitmap(new Blob([new Uint8Array(bytes).buffer], { type: mime }));
-  try {
-    const canvas = createEl("canvas");
-    canvas.width = bitmap.width;
-    canvas.height = bitmap.height;
-    const context = canvas.getContext("2d");
-    if (!context) throw new Error("当前环境无法绘制图片。");
-    context.drawImage(bitmap, 0, 0);
-    const blob = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob((value) => value ? resolve(value) : reject(new Error("WebP 转 PNG 失败。")), "image/png");
-    });
-    return { bytes: new Uint8Array(await blob.arrayBuffer()), mime: "image/png" };
-  } finally {
-    bitmap.close();
-  }
 }
 
 function imageUploadError(images: ArticleImage[], src: string, uploaded: number, total: number, error: unknown): Error {

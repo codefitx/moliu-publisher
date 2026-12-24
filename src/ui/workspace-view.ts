@@ -4,7 +4,7 @@ import type { ArticleDraft, ArticleImage, PreparedArticle } from "../types";
 import { prepareArticle } from "../core/article";
 import { saveImportedCover } from "../core/attachments";
 import { copyImageToClipboard, copyPlainText, copyRichText } from "../core/clipboard";
-import { WechatApiError, WechatClient } from "../core/wechat-api";
+import { WechatApiError } from "../core/wechat-api";
 import { prepareDraft, remoteImageHosts, remoteImageProblem, savePreparedDraft, uploadDraftCover } from "../core/wechat-draft";
 import { fetchRemoteImage } from "../core/wechat-remote-image";
 import { imageMime } from "../core/media";
@@ -13,7 +13,7 @@ import { generateCover } from "../core/cover";
 import { mergeIssues, preflightHash, runPreflight, summarize, type PreflightInput, type PreflightIssue, type PreflightReport } from "../core/preflight";
 import { measurePreflight } from "../core/preflight-measure";
 import { draftMediaIdForAccount, newDraft, readDraft, record, refreshTitle, restoreDefaults } from "../core/drafts";
-import { extractTitle, imageReferences, plainTextFromHtml, renderDocument, stripTitle } from "../core/markdown";
+import { extractTitle, imageReferences, plainTextFromHtml, renderDocument, stripTitleWithMap } from "../core/markdown";
 import { getPublisherTheme, publisherThemes } from "../themes";
 import { PasteCheckModal } from "./paste-check-modal";
 import { DraftConfirmModal } from "./draft-confirm-modal";
@@ -91,6 +91,7 @@ export class EditorialWorkspaceView extends ItemView {
   private sourceImageLinks: string[] = [];
   private sourceEditor: { editor: Editor; info: MarkdownFileInfo; content: string } | null = null;
   private sourceBody = "";
+  private sourceLineMap: number[] = [];
   private sourceLineOffset = 0;
   private savedVersion = 0;
   private observer: ResizeObserver | null = null;
@@ -137,9 +138,12 @@ export class EditorialWorkspaceView extends ItemView {
   }
   setArticleFile(file: TFile | null): void {
     if (file?.extension !== "md" || this.articleFile === file) return;
-    this.cancelScheduledRender(); this.cancelSourceRefresh(); this.sourceImageLinks = []; this.sourceEditor = null; this.sourceBody = ""; this.sourceLineOffset = 0; this.refreshVersion++; this.savedVersion++;
+    this.cancelScheduledRender(); this.cancelSourceRefresh(); this.sourceImageLinks = []; this.sourceEditor = null; this.sourceBody = ""; this.sourceLineMap = []; this.sourceLineOffset = 0; this.refreshVersion++; this.savedVersion++;
     this.articleFile = file; this.article = null; this.undo = null;
     this.draft = { ...this.plugin.getDraft(file.path) };
+    const hasSavedDraft = Boolean(this.plugin.drafts[file.path]);
+    this.statusEl?.setText(hasSavedDraft ? "排版已保存" : "");
+    this.statusEl?.setAttribute("title", hasSavedDraft ? "本篇排版设置已保存到 Obsidian" : "");
     this.resetPreflight();
     this.closePanel(false); this.syncFields(); this.updateActions();
     this.clearPreviewError();
@@ -455,18 +459,27 @@ export class EditorialWorkspaceView extends ItemView {
         const link = ref.source.split(/[?#]/)[0];
         try { return decodeURIComponent(link); } catch { return link; }
       });
-      const sourceBody = stripTitle(content);
+      const stripped = stripTitleWithMap(content);
+      const sourceBody = stripped.body;
       const article = await prepareArticle(this.app, this.plugin.settings, { file, content });
       if (this.closed || version !== this.refreshVersion) return;
       this.sourceImageLinks.push(...article.images.filter(image => image.kind === "local").map(image => image.source));
       this.sourceBody = sourceBody;
+      this.sourceLineMap = stripped.lineMap;
       this.sourceLineOffset = bodyLineOffset(content, sourceBody);
-      this.article = article; this.draft = refreshTitle(this.draft, article.title);
-      this.syncFields(); this.saveDraft(); this.renderCurrentArticle(); this.messageEl?.hide();
+      this.article = article;
+      const previousTitle = this.draft.title, previousCoverTitle = this.draft.coverTitle;
+      this.draft = refreshTitle(this.draft, article.title);
+      this.syncFields();
+      // Do not persist untouched notes merely opened while browsing with follow mode.
+      if (this.plugin.drafts[file.path] && (this.draft.title !== previousTitle || this.draft.coverTitle !== previousCoverTitle)) {
+        this.saveDraft();
+      }
+      this.renderCurrentArticle(); this.messageEl?.hide();
       if (this.panelMode === "images") this.renderImageList();
     } catch (error) {
       if (!this.closed && version === this.refreshVersion && this.previewErrorEl) {
-        this.sourceBody = ""; this.sourceLineOffset = 0; this.resetPreflight();
+        this.sourceBody = ""; this.sourceLineMap = []; this.sourceLineOffset = 0; this.resetPreflight();
         this.clearPreviewError();
         this.previewErrorEl.createSpan({ text: `预览更新失败：${this.errorText(error)}` });
         this.button(this.previewErrorEl, "重试", () => { if (!this.loading) void this.refresh(); });
@@ -720,12 +733,15 @@ export class EditorialWorkspaceView extends ItemView {
     if (!shown) panel.createEl("p", { cls: "ml-preflight-empty", text: "没有发现本地可检测的问题。仍需粘贴到后台确认图片和样式。" });
     panel.createEl("p", { cls: "ml-preflight-footnote", text: "本地预检不等于公众号后台验收；图片是否转存、样式是否保留，仍需粘贴、保存重开和手机预览确认。" });
   }
+  private toSourceLine(bodyLine: number): number {
+    return this.sourceLineMap[bodyLine - 1] ?? (bodyLine + this.sourceLineOffset);
+  }
   private renderPreflightIssue(parent: HTMLElement, issue: PreflightIssue): void {
     const item = parent.createDiv({ cls: "ml-preflight-item", attr: { "data-severity": issue.severity } });
     const head = item.createDiv({ cls: "ml-preflight-item-head" });
     head.createSpan({ cls: "ml-preflight-dot", attr: { "aria-hidden": "true" } });
     head.createEl("strong", { text: issue.title });
-    const line = issue.line ? issue.line + this.sourceLineOffset : undefined;
+    const line = issue.line ? this.toSourceLine(issue.line) : undefined;
     if (line) head.createSpan({ cls: "ml-preflight-line", text: `第 ${line} 行` });
     if (issue.detail) item.createEl("p", { cls: "ml-preflight-detail", text: issue.detail });
     const actions = item.createDiv({ cls: "ml-preflight-item-actions" });
@@ -823,7 +839,7 @@ export class EditorialWorkspaceView extends ItemView {
       const coverBytes = await this.app.vault.readBinary(coverFile);
       const coverMime = imageMime(coverFile.path) || "";
       if (!coverMime) throw new Error("封面格式不支持，请使用 PNG、JPEG 或 WebP。");
-      const client = new WechatClient({ appId, secret, transport: (request) => requestUrl(request) });
+      const client = this.plugin.getWechatClient(appId, secret);
       const prepared = await prepareDraft({
         title: draft.title || article.title,
         author: draft.author,
@@ -902,7 +918,7 @@ export class EditorialWorkspaceView extends ItemView {
       `范围：${report.measured ? "结构、宽度、深色、图片、交付字段" : "结构、图片、交付字段（宽度与深色未完成）"}`,
       ...(this.preflightStale ? ["注意：当前内容或封面已变化，报告可能已过期。"] : []),
       "",
-      ...report.issues.map((issue) => `- [${issue.severity}] ${issue.group} · ${issue.title}${issue.line ? `（第 ${issue.line + this.sourceLineOffset} 行）` : ""}${issue.detail ? `：${issue.detail}` : ""}`),
+      ...report.issues.map((issue) => `- [${issue.severity}] ${issue.group} · ${issue.title}${issue.line ? `（第 ${this.toSourceLine(issue.line)} 行）` : ""}${issue.detail ? `：${issue.detail}` : ""}`),
       "",
       "本地预检不等于公众号后台验收。",
     ];
@@ -1006,9 +1022,9 @@ export class EditorialWorkspaceView extends ItemView {
     this.copying = true; this.updateActions();
     try {
       // Never copy an older snapshot when the user pastes and immediately copies.
+      // refresh() already re-renders the current article synchronously before resolving.
       await this.refresh();
       if (this.closed || file !== this.articleFile || !this.article || this.loading) return;
-      this.cancelScheduledRender(); this.renderCurrentArticle();
       const summary = imageSummary(this.article.images);
       const check = this.preflightReport ? summarize(this.preflightReport) : null;
       const pending = check && check.errors + check.warnings > 0 ? `体检还有 ${check.errors + check.warnings} 项待确认。` : "";

@@ -1,6 +1,6 @@
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { normalizeWechatImage, WECHAT_IMAGE_LIMIT } from "../src/core/wechat-image.ts";
+import { normalizeWechatImage, WECHAT_COVER_LIMIT, WECHAT_IMAGE_LIMIT } from "../src/core/wechat-image.ts";
 
 const previousBitmap = globalThis.createImageBitmap;
 const previousCreateEl = globalThis.createEl;
@@ -48,4 +48,25 @@ test("an unsupported source format is converted to a static PNG", async () => {
   assert.equal(result.mime, "image/png");
   assert.equal(result.transformed, true);
   assert.deepEqual([...result.bytes], [1, 2, 3]);
+});
+
+test("an oversized WebP cover falls back to JPEG under the cover limit", async () => {
+  const mimes = [];
+  globalThis.createImageBitmap = async () => ({ width: 1800, height: 766, close() {} });
+  globalThis.createEl = () => ({
+    width: 0,
+    height: 0,
+    getContext: () => ({ drawImage() {}, clearRect() {}, fillRect() {}, fillStyle: "" }),
+    toBlob(resolve, mime) {
+      mimes.push(mime);
+      const size = mime === "image/png" ? WECHAT_COVER_LIMIT + 1 : 512;
+      resolve(new Blob([new Uint8Array(size)], { type: mime }));
+    },
+  });
+  const result = await normalizeWechatImage(new Uint8Array([1, 2, 3]), "image/webp", WECHAT_COVER_LIMIT);
+  assert.equal(result.mime, "image/jpeg");
+  assert.equal(result.transformed, true);
+  assert.ok(result.bytes.byteLength < WECHAT_COVER_LIMIT);
+  assert.ok(mimes.includes("image/png"));
+  assert.equal(mimes.at(-1), "image/jpeg");
 });

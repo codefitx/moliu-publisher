@@ -114,3 +114,16 @@ test("paste self-check modal highlights the text length row when text differs", 
   assert.equal(firstRow.children[2].textContent, "8");
   assert.equal(firstRow.children[2].dataset.diff, "true");
 });
+
+test("paste self-check modal clears a cross-realm target without Obsidian's .empty() helper", () => {
+  const modal = new PasteCheckModal({}, original, "标题");
+  modal.onOpen();
+  const iframeDom = new JSDOM("<!doctype html><html><body><div id='paste-target'><p>old</p></div></body></html>");
+  const foreignTarget = iframeDom.window.document.getElementById("paste-target");
+  foreignTarget.empty = undefined;
+  modal.target = foreignTarget;
+  modal.clear();
+  assert.equal(foreignTarget.childNodes.length, 0);
+  assert.match(modal.reportEl.textContent, /还没有粘贴内容/);
+  iframeDom.window.close();
+});

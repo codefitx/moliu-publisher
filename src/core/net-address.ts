@@ -26,8 +26,10 @@ export function isPrivateIpv4(host: string): boolean {
   return a === 0 || a === 10 || a === 127 || a >= 224
     || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
     || (a === 100 && b >= 64 && b <= 127) || (a === 198 && (b === 18 || b === 19))
-    // Documentation and benchmark ranges, 6to4 relay and IETF assignments.
-    || (a === 192 && (b === 0 || (b === 88 && parts[2] === 99))) || (a === 198 && b === 51) || (a === 203 && b === 0);
+    // Documentation (RFC 5737), IETF protocol assignments and 6to4 relay (RFC 6890).
+    || (a === 192 && ((b === 0 && (parts[2] === 0 || parts[2] === 2)) || (b === 88 && parts[2] === 99)))
+    || (a === 198 && b === 51 && parts[2] === 100)
+    || (a === 203 && b === 0 && parts[2] === 113);
 }
 
 /** True only for an ordinary, globally routable unicast IPv4 address. */
@@ -48,6 +50,13 @@ export function isPrivateIpv6(host: string): boolean {
   if (parts.every(part => part === 0) || (leadingZeros(7) && parts[7] === 1)) return true;
   const first = parts[0];
   if ((first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xff00) === 0xff00) return true;
+  // Documentation (2001:db8::/32) and discard-only (100::/64) ranges.
+  if (parts[0] === 0x2001 && parts[1] === 0x0db8) return true;
+  if (parts[0] === 0x0100 && parts[1] === 0 && parts[2] === 0 && parts[3] === 0) return true;
+  // NAT64 well-known prefix (64:ff9b::/96) embedding a private IPv4 address.
+  if (parts[0] === 0x0064 && parts[1] === 0xff9b && parts[2] === 0 && parts[3] === 0 && parts[4] === 0 && parts[5] === 0) {
+    return isPrivateIpv4(`${parts[6] >> 8}.${parts[6] & 255}.${parts[7] >> 8}.${parts[7] & 255}`);
+  }
   if (leadingZeros(5) && (parts[5] === 0 || parts[5] === 0xffff)) {
     return isPrivateIpv4(`${parts[6] >> 8}.${parts[6] & 255}.${parts[7] >> 8}.${parts[7] & 255}`);
   }

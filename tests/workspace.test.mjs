@@ -40,6 +40,7 @@ const result = await build({
       export const imageReferences = content => globalThis.__moliuImageReferences(content);
       export const extractTitle = (...args) => globalThis.__moliuExtractTitle(...args);
       export const stripTitle = content => content;
+      export const stripTitleWithMap = content => ({ body: content, lineMap: [] });
       export const renderDocument = (md, title) => title + ':' + md;
       export const plainTextFromHtml = html => html;
     ` }));
@@ -489,4 +490,39 @@ test('the workspace shell opens with the preflight panel and footer status', asy
   assert.match(v.preflightPanel.textContent, /尚未检查/);
   assert.ok(v.surface.frame);
   await v.onClose();
+});
+
+test('passively refreshing an untouched note does not persist a draft entry', async () => {
+  globalThis.__moliuPrepare = async (_app, _settings, { file }) => prepared(file);
+  const p = plugin(); const v = view(p);
+  v.setArticleFile(A);
+  await v.refresh();
+  assert.equal(p.drafts[A.path], undefined);
+  v.draft.author = 'Edited';
+  v.saveDraft();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(p.drafts[A.path].author, 'Edited');
+});
+
+test('copyArticle renders once during a copy instead of rendering twice', async () => {
+  globalThis.__moliuPrepare = async (_app, _settings, { file }) => prepared(file);
+  const v = view();
+  let renders = 0;
+  const originalRender = v.surface.render.bind(v.surface);
+  v.surface.render = (...args) => { renders += 1; return originalRender(...args); };
+  v.setArticleFile(A);
+  await v.copyArticle();
+  assert.equal(renders, 1);
+  assert.deepEqual(v.copied, ['a:a.md']);
+});
+
+test('toSourceLine prefers sourceLineMap and falls back to sourceLineOffset', () => {
+  const v = view();
+  v.sourceLineMap = [4, 7, 8];
+  v.sourceLineOffset = 2;
+  assert.equal(v.toSourceLine(1), 4);
+  assert.equal(v.toSourceLine(2), 7);
+  assert.equal(v.toSourceLine(3), 8);
+  v.sourceLineMap = [];
+  assert.equal(v.toSourceLine(3), 5);
 });

@@ -129,7 +129,7 @@ export function findMermaidBlocks(content: string): MermaidBlock[] {
   const lines = content.match(/[^\n]*\n|[^\n]+$/g) || [];
   const offsets = [0];
   for (const line of lines) offsets.push(offsets[offsets.length - 1] + line.length);
-  return markdown.parse(content, {}).filter(token => token.type === "fence" && token.info.trim().split(/\s+/)[0] === "mermaid" && token.map).map(token => {
+  return markdown.parse(content, {}).filter(token => token.type === "fence" && token.info.trim().split(/\s+/)[0]?.toLowerCase() === "mermaid" && token.map).map(token => {
     const [first, last] = token.map!;
     const start = offsets[first], end = offsets[last];
     return { full: content.slice(start, end), code: token.content.trim(), start, end, prefix: /^(.*?)(?:`{3,}|~{3,})/.exec(lines[first])?.[1] || "" };
@@ -178,13 +178,20 @@ export function hasTitleHeading(content: string): boolean {
   return Boolean(findTitle(content)?.text);
 }
 
-export function stripTitle(content: string): string {
-  const stripped = stripFrontmatter(content);
+export function stripTitleWithMap(content: string): { body: string; lineMap: number[] } {
+  const frontmatter = /^\uFEFF?---\s*\n[\s\S]*?\n---\s*\n?/.exec(content);
+  const stripped = frontmatter ? content.slice(frontmatter[0].length) : content;
+  const fmLines = frontmatter ? frontmatter[0].split("\n").length - (frontmatter[0].endsWith("\n") ? 1 : 0) : 0;
   const title = findTitle(content);
-  if (!title) return stripped.trimStart();
-  const lines = stripped.split("\n");
-  lines.splice(title.map[0], title.map[1] - title.map[0]);
-  return lines.join("\n").trimStart();
+  const entries = stripped.split("\n").map((text, index) => ({ text, line: fmLines + index + 1 }));
+  if (title) entries.splice(title.map[0], title.map[1] - title.map[0]);
+  while (entries.length && !entries[0].text.trim()) entries.shift();
+  const body = entries.map((entry) => entry.text).join("\n").trimStart();
+  return { body, lineMap: entries.map((entry) => entry.line) };
+}
+
+export function stripTitle(content: string): string {
+  return stripTitleWithMap(content).body;
 }
 
 export function plainTextFromHtml(html: string): string {
@@ -266,7 +273,7 @@ function withoutMargin(style: string, side: "top" | "bottom"): string {
       const short = left === right ? values.slice(0, 3) : values;
       return `${lead}margin:${short.every((item) => item === "0") ? "0" : short.join(" ")}${priority(raw)}`;
     })
-    .replace(/(^|;)\s*(margin-(top|bottom))\s*:\s*([^;]*)/gi, (match, lead: string, name: string, raw: string) =>
+    .replace(/(^|;)\s*(margin-(?:top|bottom))\s*:\s*([^;]*)/gi, (match, lead: string, name: string, raw: string) =>
       name.toLowerCase() === `margin-${side}` && !zero(body(raw)) ? `${lead}${name}:0${priority(raw)}` : match);
 }
 
