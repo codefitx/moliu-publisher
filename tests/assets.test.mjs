@@ -1,0 +1,245 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { build } from "esbuild";
+
+// Exercise the real image pipeline against a host adapter. Cover rendering is
+// stubbed because these cases only need raster data URLs, not canvas output.
+const result = await build({
+  entryPoints: ["src/core/assets.ts"], bundle: true, write: false,
+  format: "esm", platform: "node",
+  plugins: [{ name: "host-adapter", setup(build) {
+    build.onResolve({ filter: /^obsidian$/ }, () => ({ path: "obsidian", namespace: "test" }));
+    build.onResolve({ filter: /^mermaid$/ }, () => ({ path: "mermaid", namespace: "test" }));
+    build.onResolve({ filter: /^\.\/cover$/ }, () => ({ path: "cover-stub", namespace: "test" }));
+    build.onLoad({ filter: /.*/, namespace: "test" }, args => {
+      if (args.path === "obsidian") return { contents: `
+        export class TFile {}
+        globalThis.__MoliuTestFile = TFile;
+        export function normalizePath(value) {
+          return value.replace(/\\\\/g, "/").replace(/^\\/+|\\/+$/g, "").replace(/\\/{2,}/g, "/");
+        }
+      ` };
+      if (args.path === "mermaid") return { contents: `
+        export default {
+          initialize() { globalThis.__moliuMermaidInitialize?.(); },
+          async render(id, code) {
+            if (globalThis.__moliuMermaidRender) return globalThis.__moliuMermaidRender(id, code);
+            return { svg: '<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>' };
+          },
+        };
+      ` };
+      return { contents: `
+        export const contentHash = value => "test-hash";
+        export const slugify = value => "test-slug";
+        export const svgToPng = async () => new Uint8Array([1, 2, 3]).buffer;
+      ` };
+    });
+  }}],
+});
+const { prepareAssets } = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`);
+
+const note = { path: "notes/article.md", basename: "article", extension: "md" };
+const shot = { path: "assets/shot.png", extension: "png" };
+const code = { path: "assets/code.png", extension: "png" };
+const inline = { path: "assets/inline.png", extension: "png" };
+const other = { path: "notes/other.md", extension: "md" };
+const avif = { path: "assets/pic.avif", extension: "avif" };
+const svg = { path: "assets/icon.svg", extension: "svg" };
+const links = { "shot.png": shot, "assets/shot.png": shot, "code.png": code, "inline.png": inline, "other.md": other, "pic.avif": avif, "icon.svg": svg };
+const reads = [];
+
+function app() {
+  return {
+    vault: {
+      readBinary: async file => { reads.push(file.path); return new Uint8Array([1, 2, 3]); },
+      cachedRead: async file => file.path.endsWith(".svg") ? "<svg/>" : "",
+      getFileByPath: () => null,
+      createBinary: async () => {},
+    },
+    fileManager: {},
+    metadataCache: { getFirstLinkpathDest: link => links[link] ?? null },
+  };
+}
+
+test("images inside fences and inline code are not inlined", async () => {
+  reads.length = 0;
+  const content = [
+    "![[shot.png]]",
+    "",
+    "```md",
+    "![[code.png]]",
+    "```",
+    "",
+    "`![[inline.png]]`",
+    "",
+    "![[other.md]]",
+    "",
+    "![[pic.avif]]",
+  ].join("\n");
+  const prepared = await prepareAssets(app(), note, content);
+  assert.equal(prepared.images.filter(image => image.dataUrl).length, 1);
+  assert.equal(prepared.content.includes("![[code.png]]"), true);
+  assert.equal(prepared.content.includes("![[inline.png]]"), true);
+  assert.equal(prepared.content.includes("![[other.md]]"), true);
+  assert.equal(prepared.content.includes("![[pic.avif]]"), true);
+  assert.deepEqual(reads, ["assets/shot.png"]);
+  assert.equal(prepared.images.length, 2);
+  assert.match(prepared.images[1].issue, /格式/);
+});
+
+test("inline and reference images point at the same raster data URL", async () => {
+  const content = "[shot]: assets/shot.png\n\n![图][shot]\n\n![](shot.png)\n";
+  const prepared = await prepareAssets(app(), note, content);
+  assert.equal(prepared.images.filter(image => image.dataUrl === "data:image/png;base64,AQID").length, 2);
+  assert.equal(prepared.images[0].label, "图");
+});
+
+test("angle-wrapped destinations with spaces can be resolved", async () => {
+  const spaced = { path: "assets/my shot.png", extension: "png" };
+  const localLinks = { ...links, "assets/my shot.png": spaced };
+  const localApp = app();
+  localApp.metadataCache.getFirstLinkpathDest = link => localLinks[link] ?? null;
+  const prepared = await prepareAssets(localApp, note, "![](<assets/my shot.png>)\n");
+  assert.equal(prepared.images[0].dataUrl, "data:image/png;base64,AQID");
+});
+
+test("local SVG images are rasterized before inlining", async () => {
+  const previous = globalThis.DOMParser;
+  globalThis.DOMParser = class {
+    parseFromString() {
+      return { documentElement: { getAttribute: name => name === "viewBox" ? "0,0,12,12" : null } };
+    }
+  };
+  try {
+    const prepared = await prepareAssets(app(), note, "![[icon.svg]]\n");
+    assert.equal(prepared.images[0].dataUrl, "data:image/png;base64,AQID");
+    assert.equal(prepared.images[0].dataUrl.includes("data:image/svg+xml"), false);
+  } finally {
+    if (previous === undefined) delete globalThis.DOMParser;
+    else globalThis.DOMParser = previous;
+  }
+});
+
+test('encoded spaces, parentheses and escaped examples use Markdown image tokens', async () => {
+  const localApp = app();
+  localApp.metadataCache.getFirstLinkpathDest = link => link === 'assets/my chart(v1).png' ? { path: link } : null;
+  const source = '![图](assets/my%20chart(v1).png)\n\n    ![代码](missing.png)\n\n\\![转义](missing.png)';
+  const result = await prepareAssets(localApp, note, source);
+  assert.equal(result.images.length, 1);
+  assert.equal(result.images[0].dataUrl, 'data:image/png;base64,AQID');
+  assert.equal(result.content, source);
+});
+
+test('missing and unreadable files remain actionable without losing valid images', async () => {
+  const localApp = app();
+  localApp.vault.readBinary = async file => { if (file.path === code.path) throw Error('读取失败'); return new Uint8Array([1,2,3]); };
+  const result = await prepareAssets(localApp, note, '![[shot.png]]\n![[missing.png]]\n![](code.png)\n![临时](blob:opaque)');
+  assert.equal(result.images.length, 4);
+  assert.equal(result.images[0].dataUrl, 'data:image/png;base64,AQID');
+  assert.match(result.images[1].issue, /找不到/);
+  assert.match(result.images[2].issue, /读取失败/);
+  assert.match(result.images[3].issue, /临时/);
+  assert.equal(result.imageSources['missing.png'], '');
+});
+
+test('duplicate local images share one read, remote images do not trigger reads', async () => {
+  reads.length = 0;
+  const result = await prepareAssets(app(), note, '![[shot.png]]\n![](shot.png)\n![](https://example.com/a.png)\n![](https://mmbiz.qpic.cn/a.png)');
+  assert.deepEqual(reads, ['assets/shot.png']);
+  assert.equal(result.images.length, 4);
+  assert.deepEqual(result.images.map(image => image.kind), ['local','local','remote','wechat']);
+  assert.equal(result.images[2].dataUrl, undefined);
+});
+
+test('unchanged images are read and encoded once per vault, and again after the file changes', async () => {
+  // Re-preparing an article after every edit must not re-read stable attachments.
+  const host = app();
+  shot.stat = { mtime: 1000, size: 3 }; svg.stat = { mtime: 1000, size: 20 };
+  let svgReads = 0;
+  host.vault.cachedRead = async file => { svgReads += 1; return '<svg/>'; };
+  const previous = globalThis.DOMParser;
+  globalThis.DOMParser = class { parseFromString() { return { documentElement: { getAttribute: name => name === 'viewBox' ? '0,0,12,12' : null } }; } };
+  const content = '![[shot.png]]\n![[icon.svg]]\n';
+  try {
+    reads.length = 0;
+    const first = await prepareAssets(host, note, content);
+    await prepareAssets(host, note, content);
+    assert.deepEqual(reads, ['assets/shot.png']);
+    assert.equal(svgReads, 1);
+    // A changed image is read again and the new content reaches the article.
+    shot.stat = { mtime: 2000, size: 3 };
+    host.vault.readBinary = async file => { reads.push(file.path); return new Uint8Array([9, 9]); };
+    const third = await prepareAssets(host, note, content);
+    assert.deepEqual(reads, ['assets/shot.png', 'assets/shot.png']);
+    assert.notEqual(third.images[0].dataUrl, first.images[0].dataUrl);
+    assert.equal(third.images[1].dataUrl, first.images[1].dataUrl);
+    // Entries never leak between vaults or apps.
+    reads.length = 0;
+    await prepareAssets(app(), note, content);
+    assert.deepEqual(reads, ['assets/shot.png']);
+  } finally {
+    delete shot.stat; delete svg.stat;
+    if (previous === undefined) delete globalThis.DOMParser; else globalThis.DOMParser = previous;
+  }
+});
+
+test('extensionless wiki images resolve while note embeds stay out of the image list', async () => {
+  const localApp = app();
+  localApp.metadataCache.getFirstLinkpathDest = link => link === 'shot' ? shot : link === 'other' ? other : null;
+  const result = await prepareAssets(localApp, note, '![[shot]]\n![[other]]\n![[unknown note]]');
+  assert.equal(result.images.length, 1);
+  assert.equal(result.images[0].dataUrl, 'data:image/png;base64,AQID');
+  assert.equal(result.content.includes('![[other]]'), true);
+});
+
+test('Obsidian pasted image names with spaces are read next to paragraph text', async () => {
+  const localApp = app(), pasted = { path: '99 System/Attachments/Pasted image 20261029151539.png' };
+  localApp.metadataCache.getFirstLinkpathDest = link => link === 'Pasted image 20261029151539.png' ? pasted : links[link] ?? null;
+  const result = await prepareAssets(localApp, note, '下面的横图应完整显示。\n![[Pasted image 20261029151539.png]]\n\n![横图](shot.png)');
+  assert.equal(result.images.length, 2);
+  assert.equal(result.images[0].source, pasted.path);
+  assert.equal(result.images[0].dataUrl, 'data:image/png;base64,AQID');
+  assert.equal(result.images[0].issue, undefined);
+});
+
+test('Mermaid initialization failures are retryable and rendering errors are actionable', async () => {
+  const files = new Map();
+  const localApp = app();
+  localApp.fileManager.getAvailablePathForAttachment = async name => `assets/${name}`;
+  localApp.vault.getFileByPath = path => files.get(path) ?? null;
+  localApp.vault.createBinary = async path => {
+    const file = new globalThis.__MoliuTestFile();
+    Object.assign(file, { path, basename: path.split('/').pop()?.replace(/\.[^.]+$/, '') || path, extension: 'png' });
+    files.set(path, file);
+  };
+  const previousParser = globalThis.DOMParser;
+  const previousInitialize = globalThis.__moliuMermaidInitialize;
+  const previousRender = globalThis.__moliuMermaidRender;
+  let initializations = 0;
+  globalThis.__moliuMermaidInitialize = () => {
+    initializations += 1;
+    if (initializations === 1) throw Error('temporary init failure');
+  };
+  globalThis.DOMParser = class {
+    parseFromString() {
+      return { documentElement: { getAttribute: name => name === 'viewBox' ? '0 0 10 10' : null } };
+    }
+  };
+  const source = '```mermaid\nflowchart LR\nA-->B\n```';
+  try {
+    await assert.rejects(prepareAssets(localApp, note, source), /Mermaid 初始化失败：temporary init failure/);
+    const prepared = await prepareAssets(localApp, note, source);
+    assert.equal(initializations, 2);
+    assert.equal(prepared.images[0].dataUrl, 'data:image/png;base64,AQID');
+    files.clear();
+    globalThis.__moliuMermaidRender = async () => { throw Error('parse detail'); };
+    await assert.rejects(prepareAssets(localApp, note, source), /Mermaid 图表渲染失败：parse detail/);
+  } finally {
+    if (previousParser === undefined) delete globalThis.DOMParser;
+    else globalThis.DOMParser = previousParser;
+    if (previousInitialize === undefined) delete globalThis.__moliuMermaidInitialize;
+    else globalThis.__moliuMermaidInitialize = previousInitialize;
+    if (previousRender === undefined) delete globalThis.__moliuMermaidRender;
+    else globalThis.__moliuMermaidRender = previousRender;
+  }
+});

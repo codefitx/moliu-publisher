@@ -1,0 +1,238 @@
+if (typeof globalThis.window === "undefined") globalThis.window = globalThis;
+
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import { JSDOM } from "jsdom";
+import { draftDigest, prepareDraft, remoteImageHosts, remoteImageProblem, savePreparedDraft } from "../src/core/wechat-draft.ts";
+import { WechatApiError } from "../src/core/wechat-api.ts";
+
+const dom = new JSDOM();
+const previousParser = globalThis.DOMParser;
+globalThis.DOMParser = dom.window.DOMParser;
+after(() => { globalThis.DOMParser = previousParser; dom.window.close(); });
+
+const png = "data:image/png;base64,AAEC";
+const local = { number: 1, label: "图", source: png, kind: "local", dataUrl: png };
+
+function client() {
+  const calls = { body: [], cover: 0 };
+  return {
+    calls,
+    async uploadContentImage(bytes, mime) {
+      calls.body.push({ bytes: [...bytes], mime });
+      return `https://mmbiz.qpic.cn/body-${calls.body.length}.png`;
+    },
+    async uploadCover(bytes, mime) {
+      calls.cover += 1;
+      return "COVER_ID";
+    },
+  };
+}
+
+test("local images are uploaded once, WeChat URLs are kept, and the cover becomes thumb_media_id", async () => {
+  const fake = client();
+  const html = '<section><p><span leaf="">正文</span></p><img src="' + png + '"><img src="' + png + '"><img src="https://mmbiz.qpic.cn/a.png"></section>';
+  const prepared = await prepareDraft({
+    title: "标题",
+    author: "作者",
+    html,
+    plainText: "栏目 / 01\n标题\n作者\n第一段正文。",
+    images: [local, { ...local, number: 2 }],
+    coverBytes: new Uint8Array([9, 8, 7]).buffer,
+    coverMime: "image/png",
+    client: fake,
+  });
+  assert.equal(prepared.uploadedImages, 1);
+  assert.equal(fake.calls.cover, 1);
+  assert.equal(fake.calls.body.length, 1);
+  assert.equal(prepared.article.thumb_media_id, "COVER_ID");
+  assert.equal(prepared.article.title, "标题");
+  assert.equal(prepared.article.digest, "第一段正文。");
+  assert.equal((prepared.article.content.match(/mmbiz\.qpic\.cn\/body-1\.png/g) || []).length, 2);
+  assert.equal(prepared.article.content.includes("data:image"), false);
+  assert.match(prepared.article.content, /mmbiz\.qpic\.cn\/a\.png/);
+});
+
+test("external images, missing images and invalid titles stop before uploads", async () => {
+  const fake = client();
+  const base = { title: "标题", author: "", plainText: "正文", coverBytes: new Uint8Array([1]).buffer, coverMime: "image/png", client: fake };
+  await assert.rejects(prepareDraft({ ...base, html: '<section><img src="https://example.com/a.png"></section>', images: [{ number: 1, label: "外链", source: "https://example.com/a.png", kind: "remote" }] }), /不能直接上传/);
+  await assert.rejects(prepareDraft({ ...base, html: "<section>正文</section>", images: [{ number: 1, label: "缺图", source: "a.png", kind: "local", issue: "找不到文件" }] }), /不能直接上传/);
+  await assert.rejects(prepareDraft({ ...base, title: "长".repeat(33), html: "<section>正文</section>", images: [] }), /32 字/);
+  assert.equal(fake.calls.body.length, 0);
+  assert.equal(fake.calls.cover, 0);
+});
+
+test("remote image address problems are reported before any download or upload", async () => {
+  const fake = client();
+  const images = [
+    { number: 1, label: "甲", source: "https://example.com/a.png", kind: "remote" },
+    { number: 2, label: "乙", source: "https://cdn.example.org/b.png", kind: "remote" },
+    { number: 3, label: "丙", source: "http://example.com/c.png", kind: "remote" },
+    { number: 4, label: "丁", source: "https://192.168.1.8/d.png", kind: "remote" },
+  ];
+  assert.equal(remoteImageProblem(images.slice(0, 2)), null);
+  const problem = remoteImageProblem(images);
+  assert.match(problem, /2 张外链图片无法转存/);
+  assert.match(problem, /图片 3（丙）：.*HTTPS/);
+  // Unparsable addresses are caught as well instead of failing mid-upload.
+  assert.match(remoteImageProblem([{ number: 7, label: "戊", source: "https://", kind: "remote" }]), /地址无效/);
+  // The same gate guards the core path, so nothing is downloaded or uploaded.
+  let downloads = 0;
+  await assert.rejects(prepareDraft({
+    title: "标题", author: "", html: "<section>正文</section>", plainText: "正文", images,
+    coverBytes: new Uint8Array([1]).buffer, coverMime: "image/png", client: fake,
+    fetchRemoteImage: async () => { downloads += 1; return { bytes: new Uint8Array([1]).buffer, mime: "image/png" }; },
+  }), /外链图片无法转存/);
+  assert.equal(downloads, 0);
+  assert.equal(fake.calls.body.length, 0);
+  assert.equal(fake.calls.cover, 0);
+  assert.deepEqual(remoteImageHosts(images), ["example.com", "cdn.example.org"]);
+  assert.deepEqual(remoteImageHosts([{ number: 1, label: "协议相对", source: "//images.example.net/a.png", kind: "remote" }]), ["images.example.net"]);
+});
+
+test("HTTPS remote images are downloaded, uploaded to WeChat and replaced in the draft", async () => {
+  const fake = client();
+  let downloads = 0;
+  const prepared = await prepareDraft({
+    title: "标题",
+    author: "",
+    html: '<section><img src="https://example.com/a.png"><img src="https://example.com/a.png"></section>',
+    plainText: "正文",
+    images: [{ number: 1, label: "外链", source: "https://example.com/a.png", kind: "remote" }, { number: 2, label: "外链", source: "https://example.com/a.png", kind: "remote" }],
+    coverBytes: new Uint8Array([1]).buffer,
+    coverMime: "image/png",
+    client: fake,
+    fetchRemoteImage: async () => { downloads += 1; return { bytes: new Uint8Array([1, 2, 3]).buffer, mime: "image/png" }; },
+  });
+  assert.equal(downloads, 1);
+  assert.equal(fake.calls.body.length, 1);
+  assert.equal(prepared.remoteImages, 1);
+  assert.equal((prepared.article.content.match(/mmbiz\.qpic\.cn\/body-1\.png/g) || []).length, 2);
+  assert.equal(prepared.article.content.includes("example.com"), false);
+});
+
+test("an image failure identifies the source and reports partial upload progress", async () => {
+  const secondPng = "data:image/png;base64,AAED";
+  const second = { number: 2, label: "第二张示意图", source: "b.png", kind: "local", dataUrl: secondPng };
+  let uploads = 0, covers = 0;
+  const fake = {
+    async uploadContentImage() {
+      uploads += 1;
+      if (uploads === 2) throw new Error("upload quota");
+      return "https://mmbiz.qpic.cn/body-1.png";
+    },
+    async uploadCover() { covers += 1; return "COVER_ID"; },
+  };
+  await assert.rejects(prepareDraft({
+    title: "标题",
+    author: "",
+    html: `<section><img src="${png}"><img src="${secondPng}"></section>`,
+    plainText: "正文",
+    images: [local, second],
+    coverBytes: new Uint8Array([1]).buffer,
+    coverMime: "image/png",
+    client: fake,
+  }), (error) => {
+    assert.match(error.message, /图片 2（第二张示意图）/);
+    assert.match(error.message, /已上传 1\/2 张/);
+    assert.match(error.message, /upload quota/);
+    return true;
+  });
+  assert.equal(covers, 0);
+});
+
+test("oversized content is rejected before the permanent cover upload", async () => {
+  const fake = client();
+  await assert.rejects(prepareDraft({
+    title: "标题",
+    author: "",
+    html: `<section>${"长".repeat(20000)}</section>`,
+    plainText: "正文",
+    images: [],
+    coverBytes: new Uint8Array([1]).buffer,
+    coverMime: "image/png",
+    client: fake,
+  }), /2 万字符/);
+  assert.equal(fake.calls.cover, 0);
+});
+
+test("digest skips the header and is capped at 120 characters", () => {
+  assert.equal(draftDigest("栏目 / 01\n标题\n作者\n第一段正文。\n第二段。", "标题", "作者"), "第一段正文。 第二段。");
+  assert.equal([...draftDigest("正文".repeat(100), "标题")].length, 120);
+});
+
+test("a matching cached cover is reused without another permanent upload", async () => {
+  const fake = client();
+  const prepared = await prepareDraft({
+    title: "标题",
+    author: "",
+    html: `<section><img src="${png}"></section>`,
+    plainText: "正文",
+    images: [local],
+    coverBytes: new Uint8Array([9, 8, 7]).buffer,
+    coverMime: "image/png",
+    client: fake,
+    cachedCoverMediaId: (hash) => {
+      assert.match(hash, /^[a-f0-9]{64}$/);
+      return "CACHED_COVER";
+    },
+  });
+  assert.equal(fake.calls.cover, 0);
+  assert.equal(fake.calls.body.length, 1);
+  assert.equal(prepared.coverMediaId, "CACHED_COVER");
+  assert.equal(prepared.coverReused, true);
+  assert.equal(prepared.article.thumb_media_id, "CACHED_COVER");
+});
+
+test("an invalid cached cover is refreshed once without recreating the draft", async () => {
+  const prepared = {
+    article: { title: "标题", content: "<p>正文</p>", thumb_media_id: "CACHED" },
+    uploadedImages: 0,
+    coverMediaId: "CACHED",
+    coverHash: "hash",
+    coverReused: true,
+  };
+  let updates = 0, creates = 0, refreshes = 0;
+  const fake = {
+    async updateDraft() { updates += 1; if (updates === 1) throw new WechatApiError("invalid media", 40007); },
+    async createDraft() { creates += 1; return "NEW"; },
+  };
+  const saved = await savePreparedDraft({
+    client: fake,
+    mediaId: "DRAFT",
+    createNew: false,
+    prepared,
+    refreshCover: async () => { refreshes += 1; return { mediaId: "FRESH", hash: "hash" }; },
+  });
+  assert.equal(saved.created, false);
+  assert.equal(saved.mediaId, "DRAFT");
+  assert.equal(saved.prepared.article.thumb_media_id, "FRESH");
+  assert.equal(updates, 2);
+  assert.equal(creates, 0);
+  assert.equal(refreshes, 1);
+});
+
+test("a missing remote draft is recreated after the update reports 40007", async () => {
+  const prepared = {
+    article: { title: "标题", content: "<p>正文</p>", thumb_media_id: "FRESH" },
+    uploadedImages: 0,
+    coverMediaId: "FRESH",
+    coverHash: "hash",
+    coverReused: false,
+  };
+  let creates = 0;
+  const saved = await savePreparedDraft({
+    client: {
+      async updateDraft() { throw new WechatApiError("missing", 40007); },
+      async createDraft() { creates += 1; return "NEW_DRAFT"; },
+    },
+    mediaId: "OLD_DRAFT",
+    createNew: false,
+    prepared,
+    refreshCover: async () => { throw new Error("fresh cover must not be uploaded again"); },
+  });
+  assert.equal(saved.created, true);
+  assert.equal(saved.mediaId, "NEW_DRAFT");
+  assert.equal(creates, 1);
+});

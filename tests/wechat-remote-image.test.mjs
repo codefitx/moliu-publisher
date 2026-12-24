@@ -1,0 +1,74 @@
+if (typeof globalThis.window === "undefined") globalThis.window = globalThis;
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { fetchRemoteImage, remoteImageIssue } from "../src/core/wechat-remote-image.ts";
+
+function response(overrides = {}) {
+  return {
+    status: 200,
+    json: null,
+    text: "",
+    arrayBuffer: new Uint8Array([1, 2, 3]).buffer,
+    headers: { "content-type": "image/png" },
+    ...overrides,
+  };
+}
+
+test("a public HTTPS image is downloaded with its real content type", async () => {
+  const calls = [];
+  const result = await fetchRemoteImage("https://example.com/image.png", async (request) => {
+    calls.push(request);
+    return response();
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(result.mime, "image/png");
+  assert.deepEqual([...new Uint8Array(result.bytes)], [1, 2, 3]);
+});
+
+test("HTTP, localhost and private network URLs stop before download", async () => {
+  let calls = 0;
+  const transport = async () => { calls += 1; return response(); };
+  await assert.rejects(fetchRemoteImage("http://example.com/a.png", transport), /HTTPS/);
+  const blocked = [
+    "https://localhost/a.png",
+    "https://192.168.1.8/a.png",
+    "https://2130706433/a.png",
+    "https://[::1]/a.png",
+    "https://[::]/a.png",
+    "https://[fc00::1]/a.png",
+    "https://[fe80::1]/a.png",
+    "https://[::ffff:127.0.0.1]/a.png",
+    // Documentation and relay ranges are not real hosts either.
+    "https://203.0.113.5/a.png",
+    "https://192.88.99.1/a.png",
+  ];
+  for (const url of blocked) await assert.rejects(fetchRemoteImage(url, transport), /本机或私网/);
+  assert.equal(calls, 0);
+});
+
+test("address problems are reported without a request and acceptable ones pass", () => {
+  assert.equal(remoteImageIssue("https://example.com/a.png"), null);
+  assert.equal(remoteImageIssue("https://example.com:443/a.png"), null);
+  assert.equal(remoteImageIssue("https://8.8.8.8/a.png"), null);
+  // Protocol-relative images are transferred over HTTPS.
+  assert.equal(remoteImageIssue("//images.example.net/a.png"), null);
+  assert.match(remoteImageIssue("http://example.com/a.png"), /HTTPS/);
+  assert.match(remoteImageIssue("//203.0.113.5/a.png"), /私网/);
+  assert.match(remoteImageIssue("https://user:pass@example.com/a.png"), /账号或密码/);
+  assert.match(remoteImageIssue("https://example.com:8443/a.png"), /端口/);
+  assert.match(remoteImageIssue("https://10.0.0.1/a.png"), /私网/);
+  assert.match(remoteImageIssue("https://"), /地址无效/);
+});
+
+test("a protocol-relative image is requested over HTTPS", async () => {
+  const calls = [];
+  await fetchRemoteImage("//images.example.net/a.png", async (request) => { calls.push(request); return response(); });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "https://images.example.net/a.png");
+});
+
+test("non-image and oversized responses are rejected", async () => {
+  await assert.rejects(fetchRemoteImage("https://example.com/a", async () => response({ headers: { "content-type": "text/html" } })), /不是可转换的图片/);
+  await assert.rejects(fetchRemoteImage("https://example.com/a.png", async () => response({ arrayBuffer: new ArrayBuffer(10 * 1024 * 1024 + 1) })), /10 MB/);
+});

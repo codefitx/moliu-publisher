@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><title>墨流 · 完整导出兼容性回归</title>
+  <style>
+    body {
+      margin: 20px;
+      font: 15px/1.6 system-ui;
+      color: #222;
+      background: #f4f5f7;
+    }
+    button,
+    select {
+      font: inherit;
+      padding: 7px;
+      margin: 4px;
+    }
+    #status {
+      background: white;
+      padding: 12px;
+      white-space: pre-wrap;
+      max-height: 230px;
+      overflow: auto;
+    }
+    .frames {
+      display: flex;
+      gap: 14px;
+    }
+    iframe {
+      background: white;
+      border: 1px solid #bbb;
+      height: 680px;
+    }
+    h2 {
+      font-size: 16px;
+    }
+    #raster-images img {
+      max-width: 300px;
+      vertical-align: top;
+      margin: 10px;
+    }
+  </style>
+  <h1>墨流 · 导出兼容性回归</h1>
+  <p>
+    真实导出 HTML ×
+    官方开源算法。覆盖布局、文字对比度、代码内容和图片底色；不等同于后台保存重开或手机微信验收。
+  </p>
+  <label
+    >版本
+    <select id="version">
+      <option value="after">修复后</option>
+      <option value="before">修复前</option>
+    </select></label
+  >
+  <label
+    >主题
+    <select id="theme">
+      <option>editorial</option>
+      <option>classic-green</option>
+      <option>tutorial-blue</option>
+    </select></label
+  >
+  <label
+    >宽度
+    <select id="width">
+      <option>393</option>
+      <option>427</option>
+      <option>320</option>
+      <option>677</option>
+    </select></label
+  >
+  <label
+    >位置
+    <select id="focus">
+      <option value="top">开头</option>
+      <option value="table">表格</option>
+      <option value="pre,[data-moliu-code]">代码</option>
+      <option value="img:last-of-type">图片</option>
+    </select></label
+  >
+  <button id="preview">显示三种模式</button
+  ><button id="matrix">运行所选版本矩阵</button
+  ><button id="official">运行官方结构检查</button
+  ><button id="raster">运行真实 Mermaid 与 SVG 栅格化</button>
+  <pre id="status">正在读取版本信息…</pre>
+  <div id="frames" class="frames"></div>
+  <div id="raster-images"></div>
+  <script src="raster.js"></script>
+  <script src="app.js"></script>
+</html>

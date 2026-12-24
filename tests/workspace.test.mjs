@@ -1,0 +1,492 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { build } from "esbuild";
+import { JSDOM } from "jsdom";
+import { extractTitle, imageReferences } from "../src/core/markdown.ts";
+import { preflightHash } from "../src/core/preflight.ts";
+globalThis.__moliuImageReferences = imageReferences;
+globalThis.__moliuExtractTitle = extractTitle;
+
+// Execute the real view against a small host adapter; no Obsidian runtime is
+// available in Node. Deferred asset preparation reproduces out-of-order work.
+const result = await build({
+  entryPoints: ["src/ui/workspace-view.ts"], bundle: true, write: false,
+  loader: { ".png": "dataurl", ".svg": "dataurl", ".woff2": "dataurl" },
+  format: "esm", platform: "node", external: ["electron"],
+  plugins: [{ name: "host-adapter", setup(build) {
+    build.onResolve({ filter: /^obsidian$|\/core\/(article|markdown)$/ }, args => ({ path: args.path, namespace: "test" }));
+    build.onLoad({ filter: /.*/, namespace: "test" }, args => ({ contents: args.path === "obsidian" ? `
+      export class ItemView {
+        constructor(leaf) { this.app = leaf.app; this.contentEl = { empty() {}, querySelectorAll() { return []; } }; }
+        async setState() {}
+        registerEvent() {}
+      }
+      export class Notice {}
+      export class Modal {}
+      export class Setting {
+        setName() { return this; } setDesc() { return this; } addText() { return this; }
+        addButton() { return this; } addToggle() { return this; }
+      }
+      export class FuzzySuggestModal {}
+      export class MarkdownView {}
+      globalThis.__moliuMarkdownViewClass = MarkdownView;
+      export class TFile {}
+      export function setIcon() {}
+      export async function requestUrl() { throw new Error("requestUrl is not available in tests"); }
+    ` : args.path.endsWith("article") ? `
+      export const prepareArticle = (...args) => globalThis.__moliuPrepare(...args);
+    ` : `
+      export const escapeHtml = value => value;
+      export const imageReferences = content => globalThis.__moliuImageReferences(content);
+      export const extractTitle = (...args) => globalThis.__moliuExtractTitle(...args);
+      export const stripTitle = content => content;
+      export const renderDocument = (md, title) => title + ':' + md;
+      export const plainTextFromHtml = html => html;
+    ` }));
+  }}],
+});
+const { EditorialWorkspaceView } = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`);
+const A = { path: "a.md", basename: "a", extension: "md" };
+const B = { path: "b.md", basename: "b", extension: "md" };
+const cover = { path: "cover.png" };
+function plugin() {
+  return { settings: { accountName: "Test", authorName: "Default", defaultLabel: "Label", theme: "editorial", showTitle: true, footerEnabled: false, footerText: "" }, drafts: {},
+    getDraft(path) { return this.drafts[path] || { title: "", titleEdited: false, author: "Default", account: "Test", label: "Label", number: "", theme: "editorial", showTitle: true, showAccount: false, bodySignature: "", footerEnabled: false, footerText: "", coverTitle: "", coverEdited: false, coverPath: null, legacyDecorations: false }; },
+    async saveArticleDraft(path, draft) { this.drafts[path] = { ...draft }; }
+  };
+}
+function view(p = plugin()) {
+  const events = () => {
+    const callbacks = new Map();
+    return { on(name, fn) { if (!callbacks.has(name)) callbacks.set(name, []); callbacks.get(name).push(fn); return {}; },
+      trigger(name, ...args) { for (const fn of callbacks.get(name) || []) fn(...args); } };
+  };
+  const app = {
+    vault: { ...events(), cachedRead: async file => file.path, getFileByPath: path => [A, B, cover].find(file => file.path === path) ?? null, getResourcePath: file => file.path },
+    workspace: { ...events(), requestSaveLayout() {}, getActiveFile: () => A, getLeavesOfType: () => [] },
+    metadataCache: { ...events(), getFirstLinkpathDest: () => null },
+  };
+  const instance = new EditorialWorkspaceView({ app }, p);
+  instance.timers = new Map(); instance.copied = []; instance.copiedText = []; let timerId = 0;
+  instance.contentEl.win = {
+    setTimeout(fn) { instance.timers.set(++timerId, fn); return timerId; },
+    clearTimeout(id) { instance.timers.delete(id); },
+    Blob, ClipboardItem: class { constructor(data) { this.data = data; } },
+    navigator: { clipboard: { async write(items) { instance.copied.push(await items[0].data['text/html'].text()); }, async writeText(text) { instance.copiedText.push(text); } } },
+  };
+  for (const name of ["titleInput", "authorInput", "labelInput", "numberInput", "themeSelect"]) instance[name] = { value: "" };
+  instance.surface = { frame: { srcdoc: "" }, render(html, _style, metadata) { this.frame.srcdoc = html; this.metadata = { ...metadata }; }, setMode() {}, setLayout() {}, destroy() {} };
+  instance.watchSource();
+  return instance;
+}
+const pendingTimers = (v) => v.timers.size - (v.preflightTimer !== null ? 1 : 0);
+function prepared(file) { return { title: file.basename, hasSourceTitle: false, markdown: file.path, html: "", plainText: "", assets: [], images: [], imageSources: {} }; }
+function deferred() { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; }
+async function flush(v) {
+  const timers = [...v.timers.values()]; v.timers.clear(); for (const fn of timers) fn();
+  await new Promise(resolve => setImmediate(resolve));
+}
+function feedback(v) {
+  const { document, HTMLElement } = new JSDOM('').window;
+  // Obsidian's element helpers over real DOM nodes so retry is exercised by click.
+  Object.assign(HTMLElement.prototype, {
+    setText(text) { this.textContent = text; },
+    empty() { this.replaceChildren(); },
+    hide() { this.hidden = true; }, show() { this.hidden = false; },
+    toggle(show) { this.hidden = !show; }, toggleClass(name, on) { this.classList.toggle(name, on); },
+    addClass(name) { this.classList.add(name); }, removeClass(name) { this.classList.remove(name); },
+    createSpan(options) { return this.createEl('span', options); },
+    createDiv(options) { return this.createEl('div', options); },
+    createEl(tag, { text = '', attr = {}, cls = '', type, placeholder, value } = {}) {
+      const el = document.createElement(tag); el.textContent = text; el.className = cls;
+      if (type) el.type = type; if (placeholder) el.placeholder = placeholder; if (value !== undefined) el.value = value;
+      for (const [name, value] of Object.entries(attr)) el.setAttribute(name, value);
+      this.append(el); return el;
+    },
+  });
+  v.previewStatusEl = document.createElement('span');
+  v.previewErrorEl = document.createElement('div');
+  v.messageEl = document.createElement('div');
+  v.copyButton = document.createElement('button');
+  v.feedbackDocument = document;
+  v.updateActions(); v.clearPreviewError();
+}
+
+test('copy title reads unsaved Markdown without preparing images, and writes only plain text', async () => {
+  const v = view(); v.setArticleFile(A);
+  globalThis.__moliuPrepare = () => { throw Error('must not render assets for metadata'); };
+  const editor = { getValue: () => '# **刚改的标题**\n\n```mermaid\ninvalid\n```' };
+  v.app.workspace.trigger('editor-change', editor, { file: A });
+  await v.copyMetadata('title');
+  assert.deepEqual(v.copiedText, ['刚改的标题']); assert.deepEqual(v.copied, []);
+  v.draft.title = '手工标题'; v.draft.titleEdited = true;
+  await v.copyMetadata('title');
+  v.draft.author = '作者'; await v.copyMetadata('author');
+  v.draft.author = ' '; await v.copyMetadata('author');
+  assert.deepEqual(v.copiedText, ['刚改的标题', '手工标题', '作者']);
+});
+
+test('a delayed title read cannot copy metadata from a previous note or a closed view', async () => {
+  for (const action of ['switch', 'close', 'edit']) {
+    const v = view(); v.setArticleFile(A); const pending = deferred();
+    v.app.vault.cachedRead = () => pending.promise;
+    const task = v.copyMetadata('title');
+    if (action === 'switch') v.setArticleFile(B);
+    else if (action === 'close') await v.onClose();
+    else v.app.workspace.trigger('editor-change', { getValue: () => '# 更新标题' }, { file: A });
+    pending.resolve('# 旧标题'); await task;
+    assert.deepEqual(v.copiedText, []);
+  }
+});
+
+test('article-info controls keep native author separate and let old body decoration be cleared and undone', async () => {
+  const v = view(); v.setArticleFile(A); feedback(v);
+  const parent = v.messageEl.ownerDocument.createElement('div');
+  v.draft = { ...v.draft, title: '手工标题', titleEdited: true, showTitle: true, showAccount: true, bodySignature: '文 / 署名' };
+  v.buildInfo(parent); v.syncFields(); v.updateActions();
+  assert.equal(parent.querySelector('details').open, false);
+  assert.equal(parent.querySelector('summary').textContent, '正文装饰 · 已启用');
+  v.authorInput.value = '新作者'; v.authorInput.dispatchEvent(new v.authorInput.ownerDocument.defaultView.Event('input'));
+  assert.equal(v.draft.bodySignature, '文 / 署名');
+  const button = label => [...parent.querySelectorAll('button')].find(el => el.textContent === label);
+  button('复制作者').click(); await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(v.copiedText, ['新作者']);
+  button('移除重复信息').click();
+  assert.equal(v.draft.showTitle, false); assert.equal(v.draft.showAccount, false); assert.equal(v.draft.bodySignature, '');
+  assert.equal(v.draft.title, '手工标题'); assert.equal(v.draft.author, '新作者');
+  button('撤销上次排版调整').click();
+  assert.equal(v.draft.showTitle, true); assert.equal(v.draft.bodySignature, '文 / 署名');
+});
+
+test("switching articles discards an older render that finishes last", async () => {
+  const pending = { "a.md": deferred(), "b.md": deferred() };
+  globalThis.__moliuPrepare = (_app, _settings, { file }) => pending[file.path].promise;
+  const v = view();
+  v.setArticleFile(A); const first = v.refresh(); await Promise.resolve();
+  v.setArticleFile(B); const second = v.refresh(); await Promise.resolve();
+  pending[B.path].resolve(prepared(B)); await second;
+  pending[A.path].resolve(prepared(A)); await first;
+  assert.equal(v.getState().file, "b.md");
+  assert.equal(v.titleInput.value, "b");
+  assert.equal(v.surface.frame.srcdoc.includes("b:b.md"), true);
+});
+
+test("closing the view prevents an outstanding render from committing", async () => {
+  const pending = deferred();
+  globalThis.__moliuPrepare = () => pending.promise;
+  const v = view(); v.setArticleFile(A);
+  const task = v.refresh(); await Promise.resolve();
+  await v.onClose(); pending.resolve(prepared(A)); await task;
+  assert.equal(v.article, null);
+  assert.equal(v.titleInput.value, "");
+});
+
+test("draft survives refresh and a workspace state round trip", async () => {
+  globalThis.__moliuPrepare = async (_app, _settings, { file }) => prepared(file);
+  const p = plugin(); const v = view(p); v.setArticleFile(A); await v.refresh();
+  Object.assign(v.draft, { title: "Edited", titleEdited: true, author: "", number: "42", coverPath: "cover.png" }); v.saveDraft(); v.setPreviewMode("iphone");
+  await v.refresh(); assert.equal(v.titleInput.value, "Edited");
+  v.previewLayout = "device";
+  const restored = view(p); await restored.setState(JSON.parse(JSON.stringify(v.getState())), {});
+  assert.equal(restored.titleInput.value, "Edited");
+  assert.equal(restored.authorInput.value, "");
+  assert.equal(restored.numberInput.value, "42");
+  assert.equal(restored.draft.coverPath, "cover.png");
+  assert.equal(restored.getState().previewMode, "iphone");
+  assert.equal(restored.getState().previewLayout, "device");
+  restored.setArticleFile(B); await restored.refresh();
+  assert.equal(restored.titleInput.value, "b");
+  assert.equal(restored.draft.coverPath, null);
+  restored.setArticleFile(A); await restored.refresh();
+  assert.equal(restored.titleInput.value, "Edited");
+  assert.equal(restored.draft.coverPath, "cover.png");
+});
+
+test("deleted saved file does not fall back to a different active note", async () => {
+  const v = view(); await v.setState({ file: "deleted.md", draft: { title: 12 }, coverPath: "missing.png" }, {});
+  assert.equal(v.getState().file, undefined);
+  assert.equal(v.draft.coverPath, null);
+  assert.equal(v.article, null);
+});
+
+test("restoring an empty workspace follows the active markdown note", async () => {
+  globalThis.__moliuPrepare = async (_app, _settings, { file }) => prepared(file);
+  const v = view();
+  await v.setState({ draft: {}, coverPath: null, previewMode: "web" }, {});
+  assert.equal(v.getState().file, "a.md");
+  assert.equal(v.titleInput.value, "a");
+});
+
+test("restoring a saved article wins over the active note", async () => {
+  globalThis.__moliuPrepare = async (_app, _settings, { file }) => prepared(file);
+  const v = view();
+  await v.setState({ file: "b.md" }, {});
+  assert.equal(v.getState().file, "b.md");
+  assert.equal(v.titleInput.value, "b");
+});
+
+// Renaming a saved cover must update the live draft as well as persisted data.
+test("renaming a cover cannot be undone by the next article edit", async () => {
+  globalThis.__moliuPrepare = async (_app, _settings, { file }) => prepared(file);
+  const p = plugin(); const v = view(p); v.setArticleFile(A); await v.refresh();
+  v.draft.coverPath = "cover.png"; v.saveDraft();
+  v.handleRename("cover.png", "renamed-cover.png");
+  v.draft.author = "New author"; v.saveDraft();
+  assert.equal(p.drafts[A.path].coverPath, "renamed-cover.png");
+});
+
+test('editing and pasting coalesce into one refresh with the unsaved editor content', async () => {
+  const inputs = [];
+  globalThis.__moliuPrepare = async (_app, _settings, { file, content }) => { inputs.push(content); return { ...prepared(file), markdown: content }; };
+  const v = view(); v.setArticleFile(A); await v.refresh();
+  let text = 'first paste'; const editor = { getValue: () => text };
+  v.app.workspace.activeEditor = { file: A, editor };
+  v.app.workspace.trigger('editor-change', editor, { file: A });
+  text = '![[Pasted image 20261029151539.png]]';
+  v.app.workspace.trigger('editor-change', editor, { file: A });
+  v.app.vault.trigger('modify', A); v.app.metadataCache.trigger('changed', A);
+  assert.equal(pendingTimers(v), 1); assert.equal(inputs.length, 1);
+  assert.equal(v.loading, true);
+  await flush(v);
+  assert.deepEqual(inputs, ['a.md', text]); assert.equal(v.surface.frame.srcdoc, 'a:' + text);
+  assert.equal(v.loading, false);
+});
+
+test('a pinned article updates from its own editor while another note is active', async () => {
+  globalThis.__moliuPrepare = async (_app, _settings, { file, content }) => ({ ...prepared(file), markdown: content });
+  const v = view(); v.setArticleFile(A); v.following = false; await v.refresh();
+  const editor = { getValue: () => 'new pinned content' };
+  v.app.workspace.activeEditor = { file: B, editor: { getValue: () => 'wrong note' } };
+  v.app.workspace.getLeavesOfType = () => [{ view: { file: A, editor } }];
+  v.app.workspace.trigger('editor-change', editor, { file: A }); await flush(v);
+  assert.equal(v.surface.frame.srcdoc, 'a:new pinned content');
+  v.app.workspace.trigger('editor-change', {}, { file: B }); v.app.vault.trigger('modify', B);
+  assert.equal(pendingTimers(v), 0);
+});
+
+test('attachment creation, replacement and removal update only the referring article', async () => {
+  let revision = 0;
+  globalThis.__moliuPrepare = async (_app, _settings, { file }) => ({ ...prepared(file), markdown: 'image revision ' + ++revision,
+    images: [{ kind: 'local', source: 'assets/Pasted image.png' }] });
+  const v = view(); v.app.vault.cachedRead = async () => '![[Pasted image.png]]'; v.setArticleFile(A); await v.refresh();
+  for (const event of ['create', 'modify', 'delete']) {
+    v.app.vault.trigger(event, { path: 'assets/Pasted image.png' }); await flush(v);
+  }
+  assert.equal(revision, 4); assert.equal(v.surface.frame.srcdoc, 'a:image revision 4');
+  v.app.vault.trigger('create', { path: 'assets/generated-mermaid.png' });
+  v.app.vault.trigger('modify', { path: 'assets/unrelated.png' });
+  assert.equal(pendingTimers(v), 0);
+});
+
+test('an edit invalidates a pending render before the debounce fires', async () => {
+  const old = deferred();
+  globalThis.__moliuPrepare = () => old.promise;
+  const v = view(); v.setArticleFile(A); const task = v.refresh();
+  await new Promise(resolve => setImmediate(resolve));
+  v.app.workspace.trigger('editor-change', { getValue: () => 'latest' }, { file: A });
+  old.resolve(prepared(A)); await task;
+  assert.equal(v.article, null); assert.equal(v.surface.frame.srcdoc, '');
+  globalThis.__moliuPrepare = async () => ({ ...prepared(A), markdown: 'latest' });
+  await flush(v); assert.equal(v.surface.frame.srcdoc, 'a:latest');
+});
+
+test('switching or closing cancels a scheduled source refresh', async () => {
+  globalThis.__moliuPrepare = async (_app, _settings, { file }) => prepared(file);
+  const v = view(); v.setArticleFile(A); await v.refresh();
+  v.app.vault.trigger('modify', A); v.setArticleFile(B); await v.refresh();
+  assert.equal(pendingTimers(v), 0); assert.equal(v.surface.frame.srcdoc, 'b:b.md');
+  v.app.vault.trigger('modify', B); await v.onClose();
+  assert.equal(pendingTimers(v), 0);
+  v.app.vault.trigger('modify', B); assert.equal(pendingTimers(v), 0);
+});
+
+test('copy immediately after a paste uses fresh editor content and cancels the delayed refresh', async () => {
+  globalThis.__moliuPrepare = async (_app, _settings, { file, content }) => ({ ...prepared(file), markdown: content });
+  const v = view(); v.setArticleFile(A); await v.refresh();
+  const editor = { getValue: () => '![[just pasted.png]]' };
+  v.app.workspace.activeEditor = { file: A, editor };
+  v.app.workspace.trigger('editor-change', editor, { file: A });
+  await v.copyArticle();
+  assert.deepEqual(v.copied, ['a:![[just pasted.png]]']); assert.equal(pendingTimers(v), 0);
+});
+
+test('copy does not fall back to stale content if refreshing fails', async () => {
+  globalThis.__moliuPrepare = async (_app, _settings, { file }) => prepared(file);
+  const v = view(); v.setArticleFile(A); await v.refresh();
+  globalThis.__moliuPrepare = async () => { throw Error('read failure'); };
+  await v.copyArticle(); assert.deepEqual(v.copied, []); assert.equal(v.copying, false);
+});
+
+test('opening a new note ignores the previous buffer while Obsidian switches editors', async () => {
+  globalThis.__moliuPrepare = async (_app, _settings, { file, content }) => ({ ...prepared(file), markdown: content });
+  const v = view(); v.setArticleFile(A); await v.refresh();
+  const staleEditor = { getValue: () => 'content from a.md' };
+  v.app.workspace.activeEditor = { file: B, editor: staleEditor };
+  v.app.workspace.getLeavesOfType = () => [{ view: { file: B, editor: staleEditor } }];
+  v.setArticleFile(B); await v.refresh();
+  assert.equal(v.surface.frame.srcdoc, 'b:b.md');
+});
+
+test('a failed preview can recover through retry, with progress and stale-copy protection', async () => {
+  const v = view(); feedback(v); v.setArticleFile(A);
+  globalThis.__moliuPrepare = async () => { throw Error('附件暂时无法读取'); };
+  await v.refresh();
+  assert.equal(v.previewStatusEl.hidden, true);
+  assert.match(v.previewErrorEl.textContent, /附件暂时无法读取/);
+  assert.equal(v.previewErrorEl.querySelectorAll('button').length, 1);
+  assert.equal(v.copyButton.disabled, true);
+  v.message('已固定这篇。');
+  assert.equal(v.previewErrorEl.hidden, false); // Unrelated notices cannot erase retry.
+  const pending = deferred(); let attempts = 0;
+  globalThis.__moliuPrepare = () => { attempts++; return pending.promise; };
+  const retry = v.previewErrorEl.querySelector('button'); retry.click(); retry.click();
+  assert.equal(v.previewErrorEl.hidden, true);
+  assert.equal(v.previewStatusEl.hidden, false);
+  assert.match(v.previewStatusEl.textContent, /正在更新预览/);
+  await flush(v); assert.equal(attempts, 1);
+  pending.resolve(prepared(A)); await flush(v);
+  assert.equal(v.previewStatusEl.hidden, true);
+  assert.equal(v.previewErrorEl.querySelector('button'), null);
+  assert.equal(v.copyButton.disabled, false);
+  assert.equal(v.surface.frame.srcdoc, 'a:a.md');
+});
+
+test('an older failure cannot replace progress or introduce retry for a newer article', async () => {
+  const pending = { a: deferred(), b: deferred() };
+  globalThis.__moliuPrepare = async (_app, _settings, { file }) => {
+    await pending[file.basename].promise;
+    if (file === A) throw Error('obsolete failure');
+    return prepared(file);
+  };
+  const v = view(); feedback(v); v.setArticleFile(A); const old = v.refresh();
+  await flush(v); v.setArticleFile(B); const current = v.refresh();
+  pending.a.resolve(); await old;
+  assert.equal(v.previewStatusEl.hidden, false); assert.equal(v.previewErrorEl.hidden, true);
+  pending.b.resolve(); await current;
+  assert.equal(v.previewStatusEl.hidden, true); assert.equal(v.previewErrorEl.hidden, true);
+});
+
+test('retry failures show one recovery action and source edits clear it immediately', async () => {
+  globalThis.__moliuPrepare = async () => { throw Error('still unavailable'); };
+  const v = view(); feedback(v); v.setArticleFile(A); await v.refresh();
+  v.previewErrorEl.querySelector('button').click(); await flush(v);
+  assert.equal(v.previewErrorEl.querySelectorAll('button').length, 1);
+  v.app.workspace.trigger('editor-change', { getValue: () => 'fixed' }, { file: A });
+  assert.equal(v.previewErrorEl.hidden, true); assert.equal(v.previewStatusEl.hidden, false);
+  await v.onClose(); await flush(v);
+  assert.equal(v.previewErrorEl.hidden, true);
+});
+
+test('preflight status and panel expose actionable issues', () => {
+  const v = view(); feedback(v);
+  v.article = { ...prepared(A), markdown: '正文', html: '<section><p>正文</p></section>', images: [] };
+  v.draft = { ...v.draft, title: '标题', author: '', coverPath: null };
+  const input = { markdown: '正文', html: '<section><p>正文</p></section>', images: [], title: '标题', author: '', hasCover: false, coverReady: false };
+  v.preflightReport = {
+    issues: [{ id: 'syntax:callout', group: 'structure', severity: 'warn', title: 'Callout 会以普通引用块导出', detail: '改成普通引用。', line: 3, action: 'source' }],
+    checkedAt: Date.now(), hash: preflightHash(input), measured: true,
+  };
+  v.sourceLineOffset = 4;
+  v.preflightPanel = v.feedbackDocument.createElement('div');
+  v.preflightStatusEl = v.feedbackDocument.createElement('button');
+  v.updatePreflightStatus();
+  v.renderPreflight();
+  assert.match(v.preflightStatusEl.textContent, /1 项待确认/);
+  assert.equal(v.preflightStatusEl.dataset.severity, 'warn');
+  assert.match(v.preflightPanel.textContent, /Callout 会以普通引用块导出/);
+  assert.match(v.preflightPanel.textContent, /第 7 行/);
+  assert.ok([...v.preflightPanel.querySelectorAll('button')].some(button => button.textContent === '定位原文'));
+});
+
+test('measured dark issues map back to their source line', () => {
+  const v = view();
+  v.sourceBody = '第一行\n\n灰底灰字';
+  const located = v.locateMeasuredIssue({ id: 'dark:contrast:0', group: 'dark', severity: 'warn', title: '深色模式对比度 2.68:1', text: '灰底灰字' });
+  assert.equal(located.line, 3);
+  assert.equal(located.action, 'source');
+});
+
+test('decoration summary only reports a body title when the note actually has an H1', () => {
+  const v = view();
+  feedback(v);
+  const doc = v.feedbackDocument;
+  v.decorationSummary = doc.createElement('summary');
+  v.repeatedInfoEl = doc.createElement('div');
+  v.draft = { ...v.draft, label: '', number: '', showTitle: true, showAccount: false, bodySignature: '', legacyDecorations: false };
+  v.article = { ...prepared(A), hasSourceTitle: false };
+  v.updateDecorationState();
+  assert.equal(v.decorationSummary.textContent, '正文装饰 · 未启用');
+  assert.equal(v.repeatedInfoEl.hidden, true);
+  v.article = { ...prepared(A), hasSourceTitle: true };
+  v.updateDecorationState();
+  assert.equal(v.decorationSummary.textContent, '正文装饰 · 已启用');
+  assert.equal(v.repeatedInfoEl.hidden, false);
+});
+
+test('commitCover keeps live draft edits instead of overwriting them with an older saved snapshot', async () => {
+  const v = view();
+  v.articleFile = A;
+  v.draft = { ...v.draft, title: '刚改的新标题', titleEdited: true };
+  v.plugin.drafts[A.path] = { ...v.draft, title: '磁盘上的旧标题', titleEdited: false };
+  v.showCover = () => {};
+  v.schedulePreflight = () => {};
+  await v.commitCover(A.path, 'covers/new.png');
+  assert.equal(v.draft.coverPath, 'covers/new.png');
+  assert.equal(v.plugin.drafts[A.path].coverPath, 'covers/new.png');
+  assert.equal(v.plugin.drafts[A.path].title, '刚改的新标题');
+});
+
+test('openSourceAt positions and scrolls the markdown editor to the issue line', async () => {
+  const v = view();
+  const calls = [];
+  const editor = {
+    lineCount: () => 5,
+    setCursor: (pos) => calls.push(["cursor", pos]),
+    scrollIntoView: (range, center) => calls.push(["scroll", range, center]),
+    focus: () => calls.push(["focus"]),
+  };
+  const hostView = new globalThis.__moliuMarkdownViewClass();
+  hostView.file = A;
+  hostView.editor = editor;
+  const leaf = { isDeferred: false, view: hostView, openFile: async () => { throw new Error("should reuse open file"); } };
+  v.app.workspace.getLeavesOfType = (type) => type === "markdown" ? [leaf] : [];
+  v.app.workspace.setActiveLeaf = (target, opts) => calls.push(["active", target === leaf, opts]);
+  v.articleFile = A;
+  await v.openSourceAt(99);
+  assert.deepEqual(calls, [
+    ["active", true, { focus: true }],
+    ["cursor", { line: 4, ch: 0 }],
+    ["scroll", { from: { line: 4, ch: 0 }, to: { line: 4, ch: 0 } }, true],
+    ["focus"],
+  ]);
+});
+
+test('the workspace shell opens with the preflight panel and footer status', async () => {
+  const v = view();
+  feedback(v);
+  const win = v.contentEl.win;
+  const doc = v.feedbackDocument;
+  const contentEl = doc.createElement('div');
+  contentEl.win = win;
+  contentEl.doc = doc;
+  contentEl.addClass = function (name) { this.classList.add(name); };
+  v.contentEl = contentEl;
+  const previousResizeObserver = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  try {
+    await v.onOpen();
+  } finally {
+    globalThis.ResizeObserver = previousResizeObserver;
+  }
+  assert.ok(v.shell);
+  assert.equal(v.themeSwatch.style.getPropertyValue('--ml-swatch-accent'), '#653428');
+  v.themeSelect.value = 'tutorial-blue';
+  v.themeSelect.dispatchEvent(new doc.defaultView.Event('change'));
+  assert.equal(v.themeSwatch.style.getPropertyValue('--ml-swatch-accent'), '#2563a8');
+  assert.equal(v.draft.theme, 'tutorial-blue');
+  assert.equal(v.preflightButton.dataset.panel, 'preflight');
+  assert.match(v.preflightStatusEl.textContent, /体检待运行/);
+  assert.match(v.preflightPanel.textContent, /尚未检查/);
+  assert.ok(v.surface.frame);
+  await v.onClose();
+});

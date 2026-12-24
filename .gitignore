@@ -1,0 +1,10 @@
+node_modules/
+main.js
+*.tsbuildinfo
+*.pid
+.DS_Store
+dist/
+# Editor-assistant marker directories created in the workspace root.
+.v2c/
+.video_agent/
+.claude/

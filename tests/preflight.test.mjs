@@ -1,0 +1,214 @@
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import { JSDOM } from "jsdom";
+import { mergeIssues, preflightHash, runPreflight, summarize } from "../src/core/preflight.ts";
+
+const dom = new JSDOM();
+const previousParser = globalThis.DOMParser;
+globalThis.DOMParser = dom.window.DOMParser;
+after(() => { globalThis.DOMParser = previousParser; dom.window.close(); });
+
+const base = {
+  markdown: "正文第一段。",
+  html: '<section style="background-color:#fff"><p><span leaf="">正文第一段。</span></p></section>',
+  images: [],
+  title: "一篇文章",
+  author: "",
+  hasCover: false,
+  coverReady: false,
+};
+const ids = (report) => report.issues.map((issue) => issue.id);
+
+test("a plain article passes with only optional coverage hints", () => {
+  const report = runPreflight(base);
+  const summary = summarize(report);
+  assert.equal(summary.status, "pass");
+  assert.equal(summary.errors, 0);
+  assert.equal(summary.warnings, 0);
+  assert.ok(ids(report).includes("delivery:cover-missing"));
+  assert.equal(report.measured, false);
+});
+
+test("title length, empty title and line breaks are delivery issues", () => {
+  assert.ok(ids(runPreflight({ ...base, title: "" })).includes("delivery:title-empty"));
+  assert.ok(ids(runPreflight({ ...base, title: "长".repeat(65) })).includes("delivery:title-long"));
+  assert.ok(ids(runPreflight({ ...base, title: "长".repeat(33) })).includes("delivery:title-long"));
+  assert.ok(ids(runPreflight({ ...base, author: "长".repeat(17) })).includes("delivery:author-long"));
+  assert.ok(ids(runPreflight({ ...base, title: "第一行\n第二行" })).includes("delivery:title-newline"));
+  assert.equal(summarize(runPreflight({ ...base, title: "" })).status, "error");
+});
+
+test("HTTP remote images warn about HTTPS-only draft transfer, and indented code comments are not counted as removed", () => {
+  const images = [
+    { number: 1, label: "甲", source: "http://example.com/a.png", kind: "remote" },
+    { number: 2, label: "乙", source: "https://example.com/b.png", kind: "remote" },
+  ];
+  const report = runPreflight({ ...base, images, markdown: "正文\n\n    <!-- 缩进代码示例 -->" });
+  const httpIssue = report.issues.find((item) => item.id === "images:http-remote");
+  assert.ok(httpIssue);
+  assert.match(httpIssue.title, /1 张/);
+  assert.equal(httpIssue.severity, "warn");
+  assert.ok(!ids(report).includes("syntax:html-comment"));
+});
+
+test("repeating the article title at the top of the body raises a delivery warning", () => {
+  const report = runPreflight({ ...base, bodyTitleRepeated: true });
+  const issue = report.issues.find((item) => item.id === "delivery:body-title");
+  assert.ok(issue);
+  assert.equal(issue.severity, "warn");
+  assert.equal(summarize(report).status, "warn");
+  assert.ok(!ids(runPreflight({ ...base, bodyTitleRepeated: false })).includes("delivery:body-title"));
+});
+
+test("HTML comments outside code are reported as removed info, not inside code fences", () => {
+  const markdown = "<!-- 内部备注 -->\n\n正文。\n\n```html\n<!-- 示例 -->\n```";
+  const report = runPreflight({ ...base, markdown });
+  const issue = report.issues.find((item) => item.id === "syntax:html-comment");
+  assert.ok(issue);
+  assert.equal(issue.severity, "info");
+  assert.match(issue.detail, /共 1 处/);
+  assert.equal(issue.line, 1);
+  assert.equal(summarize(report).status, "pass");
+});
+
+test("an unclosed HTML comment is an error that points at the line where it starts", () => {
+  // CommonMark extends such a comment to the end of the note, so every later
+  // paragraph would silently disappear from the preview, clipboard and draft.
+  const markdown = ["第一段。", "", "<!-- TODO 待删", "", "## 第二节", "", "结尾 **正文**"].join("\n");
+  const report = runPreflight({ ...base, markdown });
+  const issue = report.issues.find((item) => item.id === "syntax:html-comment-unclosed");
+  assert.ok(issue);
+  assert.equal(issue.severity, "error");
+  assert.equal(issue.line, 3);
+  assert.equal(issue.action, "source");
+  // The swallowed comment is not also reported as harmlessly removed.
+  assert.ok(!ids(report).includes("syntax:html-comment"));
+  assert.equal(summarize(report).status, "error");
+});
+
+test("a comment marker that hides nothing is not reported as unclosed", () => {
+  const cases = [
+    // Inline mentions stay literal text.
+    "HTML 注释以 <!-- 开头。\n\n正文。",
+    // Indented by four spaces after a blank line this is a code block.
+    "正文。\n\n    <!-- 代码示例\n\n结尾。",
+    // Fenced examples are kept verbatim.
+    "正文。\n\n```html\n<!-- 示例\n```\n\n结尾。",
+    // A closing marker on any later line ends the block.
+    "<!-- 第一行\n第二行 -->\n\n结尾。",
+    // Inline code and escapes never open an HTML block.
+    "正文。\n\n`<!-- 行内示例`\n\n\\<!-- 转义示例\n\n结尾。",
+  ];
+  for (const markdown of cases) {
+    assert.ok(!ids(runPreflight({ ...base, markdown })).includes("syntax:html-comment-unclosed"), markdown);
+  }
+});
+
+test("Obsidian-only syntax is reported with source lines", () => {
+  const markdown = [
+    "正文。",
+    "",
+    "> [!tip] 提示",
+    "> 内容",
+    "",
+    "脚注[^1]",
+    "",
+    "==高亮==",
+    "",
+    "- [ ] 任务",
+    "",
+    "$E=mc^2$",
+    "",
+    "%%注释%%",
+    "",
+    "[[另一篇]]",
+    "",
+    "![[笔记]]",
+  ].join("\n");
+  const report = runPreflight({ ...base, markdown });
+  const found = ids(report);
+  for (const id of ["syntax:callout", "syntax:footnote", "syntax:highlight", "syntax:task", "syntax:math", "syntax:comments", "syntax:wikilink", "syntax:embed"]) {
+    assert.ok(found.includes(id), id);
+  }
+  assert.equal(report.issues.find((issue) => issue.id === "syntax:callout").line, 3);
+  assert.equal(report.issues.find((issue) => issue.id === "syntax:footnote").line, 6);
+  assert.equal(report.issues.find((issue) => issue.id === "syntax:wikilink").line, 16);
+  assert.equal(report.issues.find((issue) => issue.id === "syntax:embed").line, 18);
+});
+
+test("syntax inside fenced code and inline code is ignored", () => {
+  const markdown = [
+    "示例：`[[链接]]` 和 `==高亮==`。",
+    "",
+    "```md",
+    "> [!tip] 提示",
+    "[[另一篇]]",
+    "==高亮==",
+    "```",
+  ].join("\n");
+  const found = ids(runPreflight({ ...base, markdown }));
+  assert.ok(!found.some((id) => id.startsWith("syntax:")), found.join(","));
+});
+
+test("long code lines and wide tables are reported", () => {
+  const code = ["```js", `const url = "${"a".repeat(120)}";`, "```"].join("\n");
+  const table = ["| a | b | c | d | e |", "| --- | --- | --- | --- | --- |", "| 1 | 2 | 3 | 4 | 5 |"].join("\n");
+  const report = runPreflight({ ...base, markdown: `${code}\n\n${table}` });
+  const found = ids(report);
+  assert.ok(found.some((id) => id.startsWith("code:long")));
+  assert.ok(found.includes("table:wide:5"));
+});
+
+test("Mermaid diagrams are not reported as long code lines", () => {
+  const markdown = ["```mermaid", `graph LR; A --> ${"B".repeat(120)}`, "```"].join("\n");
+  const found = ids(runPreflight({ ...base, markdown }));
+  assert.ok(!found.some((id) => id.startsWith("code:long")), found.join(","));
+});
+
+test("external links are flagged while WeChat article links are not", () => {
+  const external = runPreflight({ ...base, markdown: "[官网](https://example.com/a)" });
+  assert.ok(ids(external).includes("links:external"));
+  const internal = runPreflight({ ...base, markdown: "[往期](https://mp.weixin.qq.com/s/abc)" });
+  assert.ok(!ids(internal).includes("links:external"));
+  const image = runPreflight({ ...base, markdown: "![图](https://example.com/a.png)" });
+  assert.ok(!ids(image).includes("links:external"));
+});
+
+test("image states map to errors, warnings and confirmations", () => {
+  const images = [
+    { number: 1, label: "a.png", source: "a.png", kind: "local", dataUrl: "data:image/png;base64,AA==" },
+    { number: 2, label: "b.png", source: "https://example.com/b.png", kind: "remote" },
+    { number: 3, label: "c.png", source: "blob:https://example.com/c", kind: "temporary" },
+    { number: 4, label: "d.png", source: "d.png", kind: "local", issue: "找不到文件" },
+  ];
+  const found = ids(runPreflight({ ...base, images }));
+  assert.ok(found.includes("images:missing"));
+  assert.ok(found.includes("images:temporary"));
+  assert.ok(found.includes("images:remote"));
+  assert.ok(found.includes("images:local"));
+  assert.ok(!found.includes("images:wechat"));
+});
+
+test("export structure is checked for legacy containers, classes and leaf blocks", () => {
+  const html = '<article class="x"><p>a</p></article><span leaf=""><p>b</p></span>';
+  const report = runPreflight({ ...base, html });
+  const found = ids(report);
+  for (const id of ["structure:root", "structure:legacy", "structure:class", "structure:leaf"]) assert.ok(found.includes(id), id);
+});
+
+test("measurements merge without duplicating issues", () => {
+  const report = runPreflight(base);
+  const measured = mergeIssues(report, [{ id: "layout:320", group: "width", severity: "error", title: "320px 溢出" }]);
+  assert.equal(measured.issues.filter((issue) => issue.id === "layout:320").length, 1);
+  assert.equal(measured.measured, true);
+  const again = mergeIssues(measured, [{ id: "layout:320", group: "width", severity: "error", title: "320px 溢出" }]);
+  assert.equal(again.issues.filter((issue) => issue.id === "layout:320").length, 1);
+  assert.equal(again.issues[0].severity, "error");
+});
+
+test("the signature changes with content and cover state", () => {
+  const first = preflightHash(base);
+  assert.notEqual(first, preflightHash({ ...base, title: "另一篇" }));
+  assert.notEqual(first, preflightHash({ ...base, hasCover: true, coverReady: true }));
+  assert.equal(first, preflightHash({ ...base }));
+});

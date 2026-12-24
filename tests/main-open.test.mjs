@@ -1,0 +1,214 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { build } from "esbuild";
+import { fileURLToPath } from "node:url";
+
+globalThis.__moliuNotices = [];
+
+// The real plugin entry decides where the workbench opens. Obsidian is replaced
+// by a workspace with two roots, so the place of each leaf is all a test sees.
+const result = await build({
+  stdin: {
+    contents: `
+      export { default as MoliuPlugin } from "./src/main.ts";
+      export { EditorialWorkspaceView, WORKSPACE_VIEW_TYPE } from "./src/ui/workspace-view.ts";
+    `,
+    resolveDir: fileURLToPath(new URL("..", import.meta.url)), loader: "ts",
+  },
+  bundle: true, write: false,
+  loader: { ".png": "dataurl", ".svg": "dataurl", ".woff2": "dataurl" },
+  format: "esm", platform: "node", external: ["electron"],
+  plugins: [{ name: "host-adapter", setup(build) {
+    build.onResolve({ filter: /^obsidian$/ }, () => ({ path: "obsidian", namespace: "test" }));
+    build.onLoad({ filter: /.*/, namespace: "test" }, () => ({ contents: `
+      export class Component { register() {} registerEvent() {} }
+      export class Plugin extends Component {
+        constructor(app, manifest) { super(); this.app = app; this.manifest = manifest; this.ribbon = []; this.commands = []; }
+        addRibbonIcon(icon, title, callback) { this.ribbon.push({ icon, title, callback }); return {}; }
+        addCommand(command) { this.commands.push(command); }
+        registerView() {}
+        addSettingTab() {}
+        async loadData() { return null; }
+      }
+      export class PluginSettingTab { constructor(app, plugin) { this.app = app; this.plugin = plugin; } }
+      export class ItemView {
+        constructor(leaf) { this.leaf = leaf; this.app = leaf.app; this.contentEl = { empty() {}, querySelectorAll() { return []; } }; }
+        async setState() {}
+      }
+      export class Notice { constructor(message) { globalThis.__moliuNotices.push(message); } }
+      export class Modal {}
+      export class Setting {
+        setName() { return this; } setDesc() { return this; } addText() { return this; }
+        addButton() { return this; } addToggle() { return this; }
+      }
+      export class FuzzySuggestModal {}
+      export class MarkdownView {}
+      export class TFile {}
+      export function setIcon() {}
+      export function addIcon() {}
+      export function removeIcon() {}
+      export function normalizePath(path) { return path; }
+      export async function requestUrl() { throw new Error("requestUrl is not available in tests"); }
+    ` }));
+  } }],
+});
+const { MoliuPlugin, EditorialWorkspaceView, WORKSPACE_VIEW_TYPE } =
+  await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`);
+
+// The ribbon callback is fire-and-forget; a macrotask tick lets its promise chain finish.
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+async function host() {
+  const activeFile = { path: "note.md", basename: "note", extension: "md" };
+  const roots = { right: {}, main: {} };
+  const calls = { revealed: [], rightLeaves: 0, tabs: 0 };
+  let plugin;
+  const workspace = {
+    rightSplit: roots.right, rootSplit: roots.main, leaves: [],
+    getLeavesOfType: (type) => workspace.leaves.filter((leaf) => leaf.type === type),
+    getActiveFile: () => activeFile,
+    on: () => ({}),
+    requestSaveLayout() {},
+    async revealLeaf(leaf) { calls.revealed.push(leaf); },
+    // Leaves are created on demand the way the sidedock and "tab" do it.
+    getRightLeaf(split) { assert.equal(split, false); calls.rightLeaves += 1; return addLeaf("right"); },
+    getLeaf(mode) { assert.equal(mode, "tab"); calls.tabs += 1; return addLeaf("main"); },
+  };
+  function addLeaf(side) {
+    const leaf = {
+      side, type: undefined, view: null, isDeferred: false, detached: false, loads: 0, setViewStates: [],
+      app: { workspace },
+      getRoot: () => roots[side],
+      async loadIfDeferred() { leaf.loads += 1; leaf.isDeferred = false; leaf.view = workbench(leaf, { file: "old.md" }); },
+      async setViewState(state) {
+        leaf.setViewStates.push(state);
+        leaf.type = state.type;
+        // A fresh view loads the active note; a moved one keeps the note it was showing.
+        leaf.view = workbench(leaf, state.state.file ? state.state : { file: activeFile.path });
+      },
+      detach() { leaf.detached = true; workspace.leaves = workspace.leaves.filter((other) => other !== leaf); },
+    };
+    workspace.leaves.push(leaf);
+    return leaf;
+  }
+  function workbench(leaf, state) {
+    const view = new EditorialWorkspaceView(leaf, plugin);
+    view.state = state; view.follows = []; view.refreshes = 0;
+    view.getState = () => view.state;
+    view.shouldFollow = () => true;
+    view.setArticleFile = (file) => { view.follows.push(file.path); view.state = { file: file.path }; };
+    view.refresh = async () => { view.refreshes += 1; };
+    return view;
+  }
+  plugin = new MoliuPlugin({ workspace, vault: { on: () => ({}) } }, { id: "moliu-publisher" });
+  await plugin.onload();
+  return {
+    plugin, workspace, calls, activeFile,
+    ribbon: plugin.ribbon[0],
+    command: (id) => plugin.commands.find((entry) => entry.id === id),
+    opened: (side) => { const leaf = addLeaf(side); leaf.type = WORKSPACE_VIEW_TYPE; leaf.view = workbench(leaf, { file: "old.md" }); return leaf; },
+    deferred: (side) => { const leaf = addLeaf(side); leaf.type = WORKSPACE_VIEW_TYPE; leaf.isDeferred = true; leaf.view = {}; return leaf; },
+  };
+}
+
+test("the ribbon button and 打开墨流排版 open the workbench in the right sidebar", async () => {
+  for (const run of [async (h) => { h.ribbon.callback(); await settle(); }, async (h) => { h.command("open-sidebar").callback(); await settle(); }]) {
+    const h = await host();
+    assert.equal(h.ribbon.title, "打开墨流排版");
+    assert.equal(h.command("open-sidebar").name, "打开墨流排版");
+    await run(h);
+    const [leaf] = h.workspace.leaves;
+    assert.equal(leaf.side, "right");
+    assert.equal(leaf.setViewStates[0].type, WORKSPACE_VIEW_TYPE);
+    assert.deepEqual(h.calls.revealed, [leaf]);
+    assert.equal(h.calls.tabs, 0);
+    // The fresh view has already loaded the active note, so nothing is refreshed again.
+    assert.equal(leaf.view.refreshes, 0);
+    assert.deepEqual(leaf.view.follows, []);
+  }
+});
+
+test("a workbench already in the right sidebar stays where it is", async () => {
+  const h = await host();
+  const leaf = h.opened("right");
+  h.ribbon.callback(); await settle();
+  assert.equal(h.calls.rightLeaves, 0);
+  assert.equal(h.workspace.leaves.length, 1);
+  assert.equal(leaf.detached, false);
+  assert.deepEqual(h.calls.revealed, [leaf]);
+  // It still follows the note that is active now.
+  assert.deepEqual(leaf.view.follows, ["note.md"]);
+  assert.equal(leaf.view.refreshes, 1);
+});
+
+test("a restored workbench is loaded before it is shown", async () => {
+  const h = await host();
+  const leaf = h.deferred("right");
+  h.ribbon.callback(); await settle();
+  assert.equal(leaf.loads, 1);
+  assert.equal(h.calls.rightLeaves, 0);
+  assert.equal(leaf.detached, false);
+  assert.deepEqual(h.calls.revealed, [leaf]);
+  assert.equal(leaf.view.refreshes, 1);
+});
+
+test("a workbench opened in the main area moves to the right sidebar with its note", async () => {
+  const h = await host();
+  const old = h.opened("main");
+  h.ribbon.callback(); await settle();
+  const [leaf] = h.workspace.leaves;
+  assert.equal(h.calls.rightLeaves, 1);
+  assert.equal(leaf.side, "right");
+  assert.equal(old.detached, true);
+  assert.deepEqual(leaf.setViewStates[0], { type: WORKSPACE_VIEW_TYPE, state: { file: "old.md" }, active: true });
+  assert.deepEqual(h.calls.revealed, [leaf]);
+  assert.equal(leaf.view.refreshes, 1);
+});
+
+test("在主编辑区打开墨流排版 moves a workbench out of the right sidebar", async () => {
+  const h = await host();
+  const old = h.opened("right");
+  h.command("open-workspace").callback(); await settle();
+  assert.equal(h.command("open-workspace").name, "在主编辑区打开墨流排版");
+  assert.equal(h.calls.tabs, 1);
+  assert.equal(h.calls.rightLeaves, 0);
+  const [leaf] = h.workspace.leaves;
+  assert.equal(leaf.side, "main");
+  assert.equal(old.detached, true);
+  assert.deepEqual(leaf.setViewStates[0].state, { file: "old.md" });
+  assert.deepEqual(h.calls.revealed, [leaf]);
+});
+
+test("在主编辑区打开墨流排版 opens there when no workbench exists", async () => {
+  const h = await host();
+  h.command("open-workspace").callback(); await settle();
+  assert.equal(h.calls.tabs, 1);
+  assert.equal(h.calls.rightLeaves, 0);
+  const [leaf] = h.workspace.leaves;
+  assert.equal(leaf.side, "main");
+  assert.deepEqual(leaf.setViewStates[0], { type: WORKSPACE_VIEW_TYPE, state: {}, active: true });
+});
+
+test("actions use the workbench where it is and open it on the right when closed", async () => {
+  const h = await host();
+  const leaf = h.opened("main");
+  assert.equal(await h.plugin.activateView(), leaf.view);
+  assert.equal(h.calls.rightLeaves, 0);
+  assert.equal(h.calls.tabs, 0);
+  assert.equal(leaf.detached, false);
+  assert.deepEqual(h.calls.revealed, [leaf]);
+
+  const closed = await host();
+  const view = await closed.plugin.activateView();
+  assert.equal(closed.calls.rightLeaves, 1);
+  assert.equal(closed.calls.tabs, 0);
+  assert.equal(view, closed.workspace.leaves[0].view);
+});
+
+test("a missing right sidebar is reported and leaves nothing behind", async () => {
+  const h = await host();
+  h.workspace.getRightLeaf = () => null;
+  h.ribbon.callback(); await settle();
+  assert.deepEqual(globalThis.__moliuNotices, ["墨流操作失败：无法打开右侧栏。"]);
+  assert.equal(h.workspace.leaves.length, 0);
+});

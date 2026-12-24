@@ -1,0 +1,289 @@
+import type { ArticleImage } from "../types";
+import { decodeImageData } from "./image-handoff";
+import { imageMime } from "./media";
+import { normalizeWechatImage } from "./wechat-image";
+import { remoteImageIssue, type RemoteImage } from "./wechat-remote-image";
+import { validateArticleForDraft, WechatApiError, type WechatArticlePayload, type WechatClient } from "./wechat-api";
+
+export interface DraftCoverSource {
+  coverBytes: ArrayBuffer;
+  coverMime: string;
+  client: WechatClient;
+  onProgress?: (message: string) => void;
+}
+
+export interface DraftSource extends DraftCoverSource {
+  title: string;
+  author: string;
+  html: string;
+  plainText: string;
+  images: ArticleImage[];
+  cachedCoverMediaId?: (hash: string) => string;
+  fetchRemoteImage?: (url: string) => Promise<RemoteImage>;
+}
+
+export interface DraftPrepared {
+  article: WechatArticlePayload;
+  uploadedImages: number;
+  transformedImages: number;
+  remoteImages: number;
+  coverMediaId: string;
+  coverHash: string;
+  coverReused: boolean;
+}
+
+export interface DraftSaveSource {
+  client: WechatClient;
+  mediaId: string;
+  createNew: boolean;
+  prepared: DraftPrepared;
+  refreshCover: () => Promise<{ mediaId: string; hash: string }>;
+  onProgress?: (message: string) => void;
+}
+
+/** Derives a short digest from the first body text, skipping the header block. */
+export function draftDigest(plainText: string, title: string, author = ""): string {
+  const lines = plainText.split("\n").map((line) => line.trim()).filter(Boolean);
+  const titleIndex = lines.findIndex((line) => line === title.trim());
+  let bodyLines = titleIndex >= 0 ? lines.slice(titleIndex + 1) : lines;
+  if (author.trim() && bodyLines[0] === author.trim()) bodyLines = bodyLines.slice(1);
+  const body = bodyLines.join(" ").replace(/\s+/g, " ").trim();
+  return [...(body || title.trim())].slice(0, 120).join("");
+}
+
+/**
+ * Address problems are reported before anything is uploaded, so one bad link
+ * cannot leave half of the article's images on WeChat's servers.
+ */
+export function remoteImageProblem(images: ArticleImage[]): string | null {
+  const blocked = images
+    .filter((image) => image.kind === "remote" && !image.issue)
+    .map((image) => ({ image, reason: remoteImageIssue(image.source) }))
+    .filter((entry): entry is { image: ArticleImage; reason: string } => Boolean(entry.reason));
+  if (!blocked.length) return null;
+  const first = blocked[0];
+  return `有 ${blocked.length} 张外链图片无法转存。图片 ${first.image.number}（${first.image.label}）：${first.reason}`;
+}
+
+/** Distinct sites that remote images will be downloaded from, in article order. */
+export function remoteImageHosts(images: ArticleImage[]): string[] {
+  const hosts: string[] = [];
+  for (const image of images) {
+    // Addresses that cannot be transferred are never contacted, so they are not listed.
+    if (image.kind !== "remote" || image.issue || remoteImageIssue(image.source)) continue;
+    const host = hostname(image.source);
+    if (host) hosts.push(host);
+  }
+  return [...new Set(hosts)];
+}
+
+/**
+ * Uploads local and optionally remote body images, then prepares a draft payload.
+ * WeChat filters external image URLs, so remote images must be transferred first.
+ */
+export async function prepareDraft(source: DraftSource): Promise<DraftPrepared> {
+  const badImages = source.images.filter((image) => image.issue || image.kind === "temporary" || (image.kind === "remote" && !source.fetchRemoteImage));
+  if (badImages.length) {
+    throw new Error(`有 ${badImages.length} 张图片不能直接上传（缺图、未启用转存的外链或临时地址），请先在图片面板处理。`);
+  }
+  const remoteProblem = remoteImageProblem(source.images);
+  if (remoteProblem) throw new Error(remoteProblem);
+  if (!source.coverMime) throw new Error("封面格式不支持，请使用 PNG、JPEG 或 WebP。");
+  const titleLength = [...source.title.trim()].length;
+  if (!titleLength) throw new Error("标题不能为空。");
+  if (titleLength > 32) throw new Error(`标题 ${titleLength} 字，公众号草稿接口上限 32 字，请缩短。`);
+  if (source.author.trim() && [...source.author.trim()].length > 16) throw new Error(`作者 ${[...source.author].length} 字，公众号草稿接口上限 16 字。`);
+
+  const document = new DOMParser().parseFromString(source.html, "text/html");
+  const images = Array.from(document.querySelectorAll("img"));
+  const sources = images.map((image) => image.getAttribute("src") || "");
+  const dataSources = sources.filter((src) => src.startsWith("data:image/"));
+  const remoteSources = sources.filter((src) => /^(?:https?:)?\/\//i.test(src) && hostname(src) !== "mmbiz.qpic.cn").map((src) => src.startsWith("//") ? `https:${src}` : src);
+  const uploadTotal = new Set([...dataSources, ...remoteSources]).size;
+  const uploaded = new Map<string, string>();
+  let uploadedCount = 0, transformedCount = 0, remoteCount = 0;
+  for (const image of images) {
+    const src = image.getAttribute("src") || "";
+    if (!src) throw new Error("正文中有空图片地址，请先在图片面板处理。");
+    if (src.startsWith("data:image/")) {
+      let url = uploaded.get(src);
+      if (!url) {
+        source.onProgress?.(`正在处理并上传正文图片 ${uploadedCount + 1}/${uploadTotal}`);
+        try {
+          const decoded = decodeImageData(src);
+          const mime = imageMime(`image.${decoded.extension}`) || "image/png";
+          const normalized = await normalizeWechatImage(decoded.bytes, mime);
+          if (normalized.transformed) transformedCount += 1;
+          url = await source.client.uploadContentImage(normalized.bytes, normalized.mime);
+          uploaded.set(src, url);
+          uploadedCount += 1;
+        } catch (error) {
+          throw imageUploadError(source.images, src, uploadedCount, uploadTotal, error);
+        }
+      }
+      image.setAttribute("src", url);
+      continue;
+    }
+    if (/^(?:https?:)?\/\//i.test(src)) {
+      const host = hostname(src);
+      if (host === "mmbiz.qpic.cn") {
+        if (src.startsWith("//")) image.setAttribute("src", `https:${src}`);
+        else if (src.startsWith("http://")) image.setAttribute("src", `https://${src.slice(7)}`);
+        continue;
+      }
+      if (!source.fetchRemoteImage) throw new Error("正文包含尚未启用转存的外链图片。");
+      const remoteUrl = src.startsWith("//") ? `https:${src}` : src;
+      let url = uploaded.get(remoteUrl);
+      if (!url) {
+        source.onProgress?.(`正在转存并上传正文图片 ${uploadedCount + 1}/${uploadTotal}`);
+        try {
+          const remote = await source.fetchRemoteImage(remoteUrl);
+          const normalized = await normalizeWechatImage(new Uint8Array(remote.bytes), remote.mime);
+          if (normalized.transformed) transformedCount += 1;
+          url = await source.client.uploadContentImage(normalized.bytes, normalized.mime);
+          uploaded.set(remoteUrl, url);
+          uploadedCount += 1;
+          remoteCount += 1;
+        } catch (error) {
+          throw imageUploadError(source.images, remoteUrl, uploadedCount, uploadTotal, error);
+        }
+      }
+      image.setAttribute("src", url);
+      continue;
+    }
+    throw new Error("正文包含无法上传的图片地址，请先保存到本地。");
+  }
+
+  const content = document.body.innerHTML;
+  const digest = draftDigest(source.plainText, source.title, source.author);
+  validateArticleForDraft({
+    article_type: "news",
+    title: source.title.trim(),
+    author: source.author.trim() || undefined,
+    digest,
+    content,
+    thumb_media_id: "pending",
+  });
+  const cover = await normalizeDraftCover(source.coverBytes, source.coverMime);
+  let thumbMediaId = source.cachedCoverMediaId?.(cover.hash) || "";
+  const coverReused = Boolean(thumbMediaId);
+  source.onProgress?.(coverReused ? "正在复用已上传封面" : "正在上传封面");
+  if (!thumbMediaId) thumbMediaId = await source.client.uploadCover(cover.bytes, cover.mime);
+  const article: WechatArticlePayload = {
+    article_type: "news",
+    title: source.title.trim(),
+    author: source.author.trim() || undefined,
+    digest,
+    content,
+    content_source_url: "",
+    thumb_media_id: thumbMediaId,
+    need_open_comment: 0,
+    only_fans_can_comment: 0,
+  };
+  validateArticleForDraft(article);
+  return { article, uploadedImages: uploadedCount, transformedImages: transformedCount, remoteImages: remoteCount, coverMediaId: thumbMediaId, coverHash: cover.hash, coverReused };
+}
+
+export async function uploadDraftCover(source: DraftCoverSource): Promise<{ mediaId: string; hash: string }> {
+  const cover = await normalizeDraftCover(source.coverBytes, source.coverMime);
+  source.onProgress?.("正在重新上传封面");
+  const mediaId = await source.client.uploadCover(cover.bytes, cover.mime);
+  return { mediaId, hash: cover.hash };
+}
+
+export async function savePreparedDraft(source: DraftSaveSource): Promise<{ mediaId: string; created: boolean; prepared: DraftPrepared }> {
+  let prepared = source.prepared;
+  let canRefreshCover = prepared.coverReused;
+  const refreshCover = async (): Promise<void> => {
+    if (!canRefreshCover) return;
+    const cover = await source.refreshCover();
+    prepared = {
+      ...prepared,
+      article: { ...prepared.article, thumb_media_id: cover.mediaId },
+      coverMediaId: cover.mediaId,
+      coverHash: cover.hash,
+      coverReused: false,
+    };
+    canRefreshCover = false;
+  };
+  const create = async (): Promise<{ mediaId: string; created: boolean; prepared: DraftPrepared }> => {
+    try {
+      return { mediaId: await source.client.createDraft(prepared.article), created: true, prepared };
+    } catch (error) {
+      if (error instanceof WechatApiError && error.code === 40007 && canRefreshCover) {
+        await refreshCover();
+        return { mediaId: await source.client.createDraft(prepared.article), created: true, prepared };
+      }
+      throw error;
+    }
+  };
+  if (!source.createNew && source.mediaId) {
+    try {
+      await source.client.updateDraft(source.mediaId, prepared.article);
+      return { mediaId: source.mediaId, created: false, prepared };
+    } catch (error) {
+      if (!(error instanceof WechatApiError) || error.code !== 40007) throw error;
+      if (canRefreshCover) {
+        await refreshCover();
+        try {
+          await source.client.updateDraft(source.mediaId, prepared.article);
+          return { mediaId: source.mediaId, created: false, prepared };
+        } catch (retryError) {
+          if (!(retryError instanceof WechatApiError) || retryError.code !== 40007) throw retryError;
+        }
+      }
+      source.onProgress?.("原草稿不存在，正在新建…");
+      return create();
+    }
+  }
+  return create();
+}
+
+async function normalizeDraftCover(bytes: ArrayBuffer, mime: string): Promise<{ bytes: Uint8Array; mime: string; hash: string }> {
+  const cover = await toPngIfWebp(new Uint8Array(bytes), mime);
+  const cryptoApi = window.crypto;
+  if (!cryptoApi?.subtle) return { ...cover, hash: "" };
+  const digest = await cryptoApi.subtle.digest("SHA-256", new Uint8Array(cover.bytes).buffer);
+  const hash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return { ...cover, hash };
+}
+
+async function toPngIfWebp(bytes: Uint8Array, mime: string): Promise<{ bytes: Uint8Array; mime: string }> {
+  if (mime !== "image/webp") return { bytes, mime };
+  if (typeof document === "undefined" || typeof createImageBitmap !== "function") {
+    throw new Error("当前环境无法把 WebP 转为 PNG，请另存为 PNG 或 JPEG 后重试。");
+  }
+  const bitmap = await createImageBitmap(new Blob([new Uint8Array(bytes).buffer], { type: mime }));
+  try {
+    const canvas = createEl("canvas");
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("当前环境无法绘制图片。");
+    context.drawImage(bitmap, 0, 0);
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((value) => value ? resolve(value) : reject(new Error("WebP 转 PNG 失败。")), "image/png");
+    });
+    return { bytes: new Uint8Array(await blob.arrayBuffer()), mime: "image/png" };
+  } finally {
+    bitmap.close();
+  }
+}
+
+function imageUploadError(images: ArticleImage[], src: string, uploaded: number, total: number, error: unknown): Error {
+  const image = images.find(item => {
+    const source = item.source.startsWith("//") ? `https:${item.source}` : item.source;
+    return item.dataUrl === src || source === src;
+  });
+  const label = image ? `图片 ${image.number}（${image.label}）` : "正文图片";
+  const detail = error instanceof Error ? error.message : String(error);
+  return new Error(`${label}处理失败，已上传 ${uploaded}/${total} 张正文图片：${detail}`);
+}
+
+function hostname(src: string): string {
+  try {
+    return new URL(src.startsWith("//") ? `https:${src}` : src).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "id": "moliu-publisher",
+  "name": "Moliu Publisher",
+  "version": "0.0.1",
+  "minAppVersion": "1.15.0",
+  "description": "Turn Markdown notes into polished WeChat articles with covers, device previews, a local preflight, a paste self-check and draft-box sync.",
+  "author": "老卫工坊",
+  "isDesktopOnly": true
+}

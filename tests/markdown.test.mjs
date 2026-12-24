@@ -1,0 +1,53 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { extractTitle, stripTitle } from "../src/core/markdown.ts";
+
+test("extractTitle reads the first level-one heading after frontmatter", () => {
+  const content = "---\ntype: article\n---\n# 真正的标题\n\n正文";
+  assert.equal(extractTitle(content, "文件名"), "真正的标题");
+});
+
+test("extractTitle falls back to the file basename", () => {
+  assert.equal(extractTitle("没有一级标题", "文章名"), "文章名");
+});
+
+test("stripTitle removes only the first level-one heading", () => {
+  assert.equal(stripTitle("# 标题\n\n正文\n## 小节"), "正文\n## 小节");
+});
+
+test("stripTitle removes frontmatter without treating it as content", () => {
+  assert.equal(stripTitle("---\ntype: article\nstatus: example\n---\n# 标题\n\n正文"), "正文");
+});
+
+test("a hash comment inside a fence is not a title", () => {
+  const content = "前言\n\n```bash\n# 安装依赖\nnpm install\n```\n";
+  assert.equal(extractTitle(content, "文件名"), "文件名");
+  assert.equal(stripTitle(content), content);
+});
+
+test("a heading after a fenced code block is still the title", () => {
+  const content = "```bash\n# 安装依赖\n```\n\n# 真正的标题\n\n正文";
+  assert.equal(extractTitle(content, "文件名"), "真正的标题");
+  const body = stripTitle(content);
+  assert.equal(body.includes("# 真正的标题"), false);
+  assert.equal(body.startsWith("```bash\n# 安装依赖\n```"), true);
+  assert.equal(body.includes("正文"), true);
+});
+
+test("title text drops inline markdown and closing hashes", () => {
+  const content = "# 用 **Python** 写 `Agent` #\n\n正文";
+  assert.equal(extractTitle(content, "文件名"), "用 Python 写 Agent");
+  assert.equal(stripTitle(content), "正文");
+});
+
+test("setext headings are recognized as the title", () => {
+  const content = "真正的标题\n==========\n\n正文";
+  assert.equal(extractTitle(content, "文件名"), "真正的标题");
+  assert.equal(stripTitle(content), "正文");
+});
+
+test("a quoted heading is not treated as the document title", () => {
+  const content = "> # 引用标题\n\n正文";
+  assert.equal(extractTitle(content, "文件名"), "文件名");
+  assert.equal(stripTitle(content), content);
+});
