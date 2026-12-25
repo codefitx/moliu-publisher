@@ -257,3 +257,27 @@ test("vault rename persists only when a tracked draft or cover is renamed", asyn
   assert.equal(h.calls.saves, 2);
   assert.equal(h.plugin.drafts["tracked-new.md"].coverPath, "covers/hero-v2.png");
 });
+
+test("vault delete removes deleted draft, clears matching coverPath, notifies views, and skips untracked files", async () => {
+  const h = await host();
+  const deletedViews = [];
+  const leaf = h.opened("right");
+  leaf.view.handleDelete = (path) => deletedViews.push(path);
+  h.plugin.drafts["tracked.md"] = { ...h.plugin.getDraft("tracked.md"), coverPath: "covers/hero.png" };
+  h.plugin.drafts["other.md"] = { ...h.plugin.getDraft("other.md"), coverPath: "covers/hero.png" };
+
+  h.vault.trigger("delete", { path: "unrelated.md" });
+  await settle();
+  assert.equal(h.calls.saves, 0);
+  assert.deepEqual(deletedViews, ["unrelated.md"]);
+
+  h.vault.trigger("delete", { path: "tracked.md" });
+  await settle();
+  assert.equal(h.calls.saves, 1);
+  assert.equal(h.plugin.drafts["tracked.md"], undefined);
+
+  h.vault.trigger("delete", { path: "covers/hero.png" });
+  await settle();
+  assert.equal(h.calls.saves, 2);
+  assert.equal(h.plugin.drafts["other.md"].coverPath, null);
+});

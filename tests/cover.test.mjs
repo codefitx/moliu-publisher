@@ -54,3 +54,17 @@ test("cover rejects extra lines instead of silently truncating", () => {
   assert.throws(() => renderCoverSvg({ title: "一|二|三|四", label: "", number: "" }), /最多排三行/);
   assert.throws(() => renderCoverSvg({ title: "", label: "", number: "" }), /先填写/);
 });
+
+test("cover pill expands for long labels, aligns standalone numbers, and omits hardcoded steps", () => {
+  const longSvg = renderCoverSvg({ title: "标题", label: "TECHNICAL ARCHITECTURE", number: "03" });
+  const rectWidth = Number(/<rect x="45" y="38" width="(\d+)"/.exec(longSvg)?.[1]);
+  const numberX = Number(/<text x="(\d+)" y="53"[^>]*>\/ 03<\/text>/.exec(longSvg)?.[1]);
+  assert.ok(rectWidth > 180, `pill width should grow for long label: ${rectWidth}`);
+  assert.ok(numberX > 45 + rectWidth, `number should sit right of pill: ${numberX} vs ${45 + rectWidth}`);
+  assert.doesNotMatch(longSvg, />问题</);
+  assert.doesNotMatch(longSvg, />方法</);
+  assert.doesNotMatch(longSvg, />实践</);
+
+  const numberOnlySvg = renderCoverSvg({ title: "标题", label: "", number: "03" });
+  assert.match(numberOnlySvg, /<text x="45" y="53"[^>]*>\/ 03<\/text>/);
+});

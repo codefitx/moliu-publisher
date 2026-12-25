@@ -83,3 +83,13 @@ test("non-image and oversized responses are rejected", async () => {
   await assert.rejects(fetchRemoteImage("https://example.com/a", async () => response({ headers: { "content-type": "text/html" } })), /不是可转换的图片/);
   await assert.rejects(fetchRemoteImage("https://example.com/a.png", async () => response({ arrayBuffer: new ArrayBuffer(10 * 1024 * 1024 + 1) })), /10 MB/);
 });
+
+test("image/jpg normalizes to image/jpeg and octet-stream falls back to path extension", async () => {
+  const jpg = await fetchRemoteImage("https://example.com/photo", async () => response({ headers: { "content-type": "image/jpg; charset=binary" } }));
+  assert.equal(jpg.mime, "image/jpeg");
+
+  const oss = await fetchRemoteImage("https://example.com/diagram.png?token=1", async () => response({ headers: { "content-type": "application/octet-stream" } }));
+  assert.equal(oss.mime, "image/png");
+
+  await assert.rejects(fetchRemoteImage("https://example.com/blob", async () => response({ headers: { "content-type": "application/octet-stream" } })), /不是可转换的图片/);
+});

@@ -3,7 +3,7 @@ import { decodeImageData } from "./image-handoff";
 import { imageMime } from "./media";
 import { normalizeWechatImage, WECHAT_COVER_LIMIT } from "./wechat-image";
 import { remoteImageIssue, type RemoteImage } from "./wechat-remote-image";
-import { validateArticleForDraft, WechatApiError, type WechatArticlePayload, type WechatClient } from "./wechat-api";
+import { estimateDraftHtmlSize, validateArticleForDraft, WechatApiError, type WechatArticlePayload, type WechatClient } from "./wechat-api";
 
 export interface DraftCoverSource {
   coverBytes: ArrayBuffer;
@@ -94,6 +94,13 @@ export async function prepareDraft(source: DraftSource): Promise<DraftPrepared> 
   if (titleLength > 32) throw new Error(`标题 ${titleLength} 字，公众号草稿接口上限 32 字，请缩短。`);
   const authorLength = [...source.author.trim()].length;
   if (authorLength > 16) throw new Error(`作者 ${authorLength} 字，公众号草稿接口上限 16 字。`);
+  const estimated = estimateDraftHtmlSize(source.html, 40);
+  if (estimated.characters >= 20000) {
+    throw new WechatApiError(`正文约 ${estimated.characters} 字符，超过公众号草稿接口的 2 万字符上限；请拆分文章或压缩内容。`);
+  }
+  if (estimated.bytes >= 1024 * 1024) {
+    throw new WechatApiError(`正文约 ${Math.round(estimated.bytes / 1024)} KB，超过公众号草稿接口的 1 MB 上限；请拆分文章或压缩内容。`);
+  }
 
   const document = new DOMParser().parseFromString(source.html, "text/html");
   const images = Array.from(document.querySelectorAll("img"));

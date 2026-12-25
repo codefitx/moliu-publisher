@@ -89,7 +89,7 @@ export class EditorialWorkspaceView extends ItemView {
   private renderTimer: number | null = null;
   private sourceRefreshTimer: number | null = null;
   private sourceImageLinks: string[] = [];
-  private sourceEditor: { editor: Editor; info: MarkdownFileInfo; content: string } | null = null;
+  private sourceEditor: { editor: Editor; info: MarkdownFileInfo } | null = null;
   private sourceBody = "";
   private sourceLineMap: number[] = [];
   private sourceLineOffset = 0;
@@ -114,6 +114,30 @@ export class EditorialWorkspaceView extends ItemView {
       this.fileNameEl?.setAttribute("title", newPath);
       this.app.workspace.requestSaveLayout();
     }
+  }
+  handleDelete(path: string): void {
+    if (this.draft.coverPath === path) {
+      this.draft.coverPath = null;
+      this.showCover();
+      this.preflightStale = true;
+      this.schedulePreflight();
+    }
+    if (this.articleFile?.path === path) {
+      this.cancelScheduledRender(); this.cancelSourceRefresh(); this.cancelPreflight();
+      this.refreshVersion++; this.savedVersion++;
+      this.articleFile = null; this.article = null; this.sourceEditor = null;
+      this.sourceImageLinks = []; this.sourceBody = ""; this.sourceLineMap = []; this.sourceLineOffset = 0;
+      this.undo = null; this.draft = newDraft(this.plugin.settings);
+      this.resetPreflight(); this.closePanel(false); this.clearPreviewError();
+      if (this.surface) this.surface.frame.srcdoc = "";
+      this.fileNameEl?.setText("选择一篇笔记"); this.fileNameEl?.setAttribute("title", "");
+      this.statusEl?.setText(""); this.statusEl?.setAttribute("title", "");
+      this.syncFields(); this.updateActions();
+      this.message("当前笔记已删除，请选择其他笔记。");
+      this.app.workspace.requestSaveLayout();
+      return;
+    }
+    this.sourceChanged(path);
   }
   getState(): Record<string, unknown> {
     return { schemaVersion: 2, file: this.articleFile?.path, previewMode: this.previewMode, previewLayout: this.previewLayout, following: this.following };
@@ -231,7 +255,7 @@ export class EditorialWorkspaceView extends ItemView {
     // Following controls which note is selected. A pinned note still stays live.
     this.registerEvent(this.app.workspace.on("editor-change", (editor, info) => {
       if (info.file?.path === this.articleFile?.path) {
-        this.sourceEditor = { editor, info, content: editor.getValue() }; this.scheduleSourceRefresh();
+        this.sourceEditor = { editor, info }; this.scheduleSourceRefresh();
       }
     }));
     const changed = (file: { path: string }) => this.sourceChanged(file.path);
@@ -240,7 +264,7 @@ export class EditorialWorkspaceView extends ItemView {
       changed(file);
     }));
     this.registerEvent(this.app.vault.on("create", changed));
-    this.registerEvent(this.app.vault.on("delete", changed));
+    this.registerEvent(this.app.vault.on("delete", file => this.handleDelete(file.path)));
     // Pasting can insert the link before Obsidian has indexed its attachment.
     this.registerEvent(this.app.metadataCache.on("changed", file => {
       if (file.path === this.articleFile?.path) this.scheduleSourceRefresh();
@@ -268,10 +292,15 @@ export class EditorialWorkspaceView extends ItemView {
     this.sourceRefreshTimer = null;
   }
   private async readSource(file: TFile): Promise<string> {
-    // Only use an editor observed changing this note. During file-open the
-    // editor may still hold the previous note even though view.file has changed.
-    if (this.sourceEditor) return this.sourceEditor.info.file?.path === file.path
-      ? this.sourceEditor.editor.getValue() : this.sourceEditor.content;
+    if (this.sourceEditor) {
+      if (this.sourceEditor.info.file?.path === file.path) {
+        const leaves = this.app.workspace.getLeavesOfType("markdown");
+        const stillOpen = !leaves.length || leaves.some(leaf =>
+          (leaf.view as unknown) === this.sourceEditor?.info || (leaf.view as { editor?: Editor }).editor === this.sourceEditor?.editor);
+        if (stillOpen) return this.sourceEditor.editor.getValue();
+      }
+      this.sourceEditor = null;
+    }
     return this.app.vault.cachedRead(file);
   }
   private buildInfo(parent: HTMLElement): void {

@@ -162,6 +162,23 @@ export default class EditorialPublisherPlugin extends Plugin {
       }
       if (changed) void this.persist().catch((error: unknown) => this.reportError(error));
     }));
+    this.registerEvent(this.app.vault.on("delete", (file) => {
+      let changed = false;
+      if (this.drafts[file.path]) {
+        delete this.drafts[file.path];
+        changed = true;
+      }
+      for (const draft of Object.values(this.drafts)) {
+        if (draft.coverPath === file.path) {
+          draft.coverPath = null;
+          changed = true;
+        }
+      }
+      for (const leaf of this.app.workspace.getLeavesOfType(WORKSPACE_VIEW_TYPE)) {
+        if (leaf.view instanceof EditorialWorkspaceView) leaf.view.handleDelete(file.path);
+      }
+      if (changed) void this.persist().catch((error: unknown) => this.reportError(error));
+    }));
     this.registerEvent(this.app.workspace.on("file-open", (file) => {
       if (!file || file.extension !== "md") return;
       const leaves = this.app.workspace.getLeavesOfType(WORKSPACE_VIEW_TYPE);

@@ -234,3 +234,12 @@ test("the signature changes with content and cover state", () => {
   assert.notEqual(first, preflightHash({ ...base, hasCover: true, coverReady: true }));
   assert.equal(first, preflightHash({ ...base }));
 });
+
+test("preflight warns on draft HTML over 20k chars without counting base64 image payloads", () => {
+  const tooLong = runPreflight({ ...base, html: `<section><p>${"字".repeat(20000)}</p></section>` });
+  assert.ok(ids(tooLong).includes("delivery:content-long"));
+
+  const bigBase64 = `<section><p>短文</p><img src="data:image/png;base64,${"A".repeat(25000)}"></section>`;
+  const imageHeavy = runPreflight({ ...base, html: bigBase64 });
+  assert.ok(!ids(imageHeavy).includes("delivery:content-long"));
+});

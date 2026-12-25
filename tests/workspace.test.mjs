@@ -545,3 +545,42 @@ test('setPreviewMode skips saving layout when persist is false and skips re-rend
   assert.equal(v.surface.frame.srcdoc, 'sentinel-html');
   assert.notEqual(beforeHtml, '');
 });
+
+test('deleting the active note clears preview without error, and deleting cover clears coverPath', async () => {
+  globalThis.__moliuPrepare = async (_app, _settings, { file }) => prepared(file);
+  const v = view();
+  feedback(v);
+  v.setArticleFile(A);
+  await v.refresh();
+  v.draft.coverPath = cover.path;
+  v.handleDelete(cover.path);
+  assert.equal(v.draft.coverPath, null);
+  assert.equal(v.articleFile, A);
+
+  v.handleDelete(A.path);
+  assert.equal(v.articleFile, null);
+  assert.equal(v.article, null);
+  assert.equal(v.surface.frame.srcdoc, '');
+  assert.equal(v.previewErrorEl.hidden, true);
+  assert.match(v.messageEl.textContent, /已删除/);
+});
+
+test('readSource falls back to cachedRead when sourceEditor tab is closed', async () => {
+  globalThis.__moliuPrepare = async (_app, _settings, { file, content }) => ({ ...prepared(file), markdown: content });
+  const v = view();
+  v.app.vault.cachedRead = async () => 'disk content';
+  v.setArticleFile(A);
+  await v.refresh();
+  const editor = { getValue: () => 'closed tab buffer' };
+  const info = { file: A, editor };
+  v.app.workspace.getLeavesOfType = () => [{ view: info }];
+  v.app.workspace.trigger('editor-change', editor, info);
+  await flush(v);
+  assert.equal(v.surface.frame.srcdoc, 'a:closed tab buffer');
+
+  // Simulate closing the tab: only another note's markdown leaf remains.
+  v.app.workspace.getLeavesOfType = () => [{ view: { file: B, editor: { getValue: () => 'b' } } }];
+  v.app.vault.trigger('modify', A);
+  await flush(v);
+  assert.equal(v.surface.frame.srcdoc, 'a:disk content');
+});

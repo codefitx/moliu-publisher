@@ -369,7 +369,7 @@ function hardenCodeBlocks(article: HTMLElement, styles: Record<string, string>):
     for (const nodes of splitHighlightedLines(code)) {
       const line = document.createElement("p");
       line.setAttribute("data-moliu-code-line", "");
-      line.setAttribute("style", "display:block;margin:0;padding:0;min-height:1.7em;color:inherit;font-family:inherit;font-size:inherit;line-height:inherit;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;");
+      line.setAttribute("style", "margin:0;padding:0;min-height:1.7em;font-size:inherit;line-height:inherit;");
       line.append(...nodes);
       preserveCodeWhitespace(line);
       // Where a long line wraps, its continuation starts under the line's own
@@ -425,6 +425,7 @@ function splitHighlightedLines(code: HTMLElement): Node[][] {
     for (const child of Array.from(node.childNodes)) visit(child, path);
   };
   for (const child of Array.from(code.childNodes)) visit(child, []);
+  if (lines.length > 1 && lines[lines.length - 1].length === 0) lines.pop();
   return lines;
 }
 

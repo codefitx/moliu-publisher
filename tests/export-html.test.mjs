@@ -32,8 +32,8 @@ for (const theme of publisherThemes) {
     assert.equal(codeBlock.style.overflowWrap, "anywhere");
     assert.equal(codeBlock.style.boxSizing, "border-box");
     assert.equal(codeBlock.style.maxWidth, "100%");
-    assert.equal(codeBlock.querySelectorAll("[data-moliu-code-line]").length, code.split("\n").length);
-    assert.ok(plain.includes(code), "plain text preserves exact code whitespace");
+    assert.equal(codeBlock.querySelectorAll("[data-moliu-code-line]").length, code.replace(/\n$/, "").split("\n").length);
+    assert.ok(plain.includes(code.trimEnd()), "plain text preserves exact code whitespace");
     for (const cell of doc.querySelectorAll("th,td")) assert.equal(cell.style.overflowWrap, "anywhere");
     assert.ok(codeBlock.querySelector('span[style*="color: rgb"]'), "code highlighting survives export");
     assert.equal(article.lastElementChild.textContent, options.footerText);
@@ -62,19 +62,18 @@ test("code blocks use semantic line paragraphs instead of pre or inline br runs"
   const block = doc.querySelector("[data-moliu-code]");
   assert.ok(block, "line-based code container");
   const lines = [...block.querySelectorAll("[data-moliu-code-line]")];
-  assert.equal(lines.length, 4);
+  assert.equal(lines.length, 3);
   for (const line of lines) {
     assert.equal(line.tagName, "P");
-    assert.equal(line.style.display, "block");
     assert.equal(line.style.fontSize, "inherit");
     assert.equal(line.style.lineHeight, "inherit");
   }
   const breakLines = lines.filter(line => line.querySelector("br"));
-  assert.equal(breakLines.length, 2, "blank lines use br inside their own paragraphs");
+  assert.equal(breakLines.length, 1, "blank lines use br inside their own paragraphs");
   assert.ok(breakLines.every(line => !line.textContent));
   // Indented lines hand their continuation the same offset instead of the margin.
   assert.deepEqual(lines.map(line => [line.style.paddingLeft, line.style.textIndent]), [
-    ["2.4em", "-2.4em"], ["0px", ""], ["2.4em", "-2.4em"], ["0px", ""],
+    ["2.4em", "-2.4em"], ["0px", ""], ["2.4em", "-2.4em"],
   ]);
   assert.ok(block.textContent.includes("\u00a0"), "indentation uses non-breaking spaces");
   assert.ok(block.querySelector('span[style*="color: rgb"]'), "syntax highlighting survives");
@@ -88,15 +87,15 @@ test("whole-block highlighting and Tab whitespace survive line splitting", () =>
   const html = renderDocument(source, "", "", "", "", "", publisherThemes[0].styles);
   const doc = parse(html);
   const lines = [...doc.querySelectorAll("[data-moliu-code-line]")];
-  assert.equal(lines.length, 4);
+  assert.equal(lines.length, 3);
   assert.equal(lines[0].querySelectorAll("[data-moliu-code-tab]").length, 1);
   const stringColor = lines[0].querySelector('span[style*="color: rgb"]').style.color;
   const continuedString = lines[1].querySelector('span[style*="color: rgb"]');
   assert.ok(continuedString.textContent.includes("second"));
   assert.equal(continuedString.style.color, stringColor);
-  assert.equal(plainTextFromHtml(html), '\tmessage = """first\n\tsecond  value\nthird"""\n');
+  assert.equal(plainTextFromHtml(html), '\tmessage = """first\n\tsecond  value\nthird"""');
   // A Tab counts as the four spaces it was expanded to.
-  assert.deepEqual(lines.map(line => line.style.paddingLeft), ['2.4em', '2.4em', '0px', '0px']);
+  assert.deepEqual(lines.map(line => line.style.paddingLeft), ['2.4em', '2.4em', '0px']);
 });
 
 test("the hanging indent follows each line and stops at eight characters", () => {
@@ -104,9 +103,9 @@ test("the hanging indent follows each line and stops at eight characters", () =>
   const html = renderDocument(source, "", "", "", "", "", publisherThemes[0].styles);
   const lines = [...parse(html).querySelectorAll("[data-moliu-code-line]")];
   // em is used in place of ch, which no WeChat editor build is known to keep.
-  assert.deepEqual(lines.map(line => line.style.paddingLeft), ["2.4em", "4.8em", "4.8em", "0px"]);
+  assert.deepEqual(lines.map(line => line.style.paddingLeft), ["2.4em", "4.8em", "4.8em"]);
   // Every indented line pulls its first line back to the margin; blank lines stay plain.
-  assert.deepEqual(lines.map(line => line.style.textIndent), ["-2.4em", "-4.8em", "-4.8em", ""]);
+  assert.deepEqual(lines.map(line => line.style.textIndent), ["-2.4em", "-4.8em", "-4.8em"]);
   // Only the style changed; the code itself keeps its exact whitespace.
   assert.ok(plainTextFromHtml(html).includes(" ".repeat(16) + "sixteen"));
 });
@@ -293,6 +292,14 @@ test('trailing images in a last paragraph drop their bottom margin', () => {
   const second = parse(renderDocument(`![](${pixel})\n![](${pixel})`, '标题', '账号', '', '', '', undefined, bare));
   const imgs = second.querySelectorAll('img');
   assert.equal(imgs[1].style.marginBottom, '0px');
+});
+
+test('single-line code blocks omit the trailing blank line and redundant inherited styles', () => {
+  const html = renderInlineHtml("```python\nprint(1)\n```\n");
+  const lines = [...parse(html).querySelectorAll("[data-moliu-code-line]")];
+  assert.equal(lines.length, 1);
+  const style = lines[0].getAttribute("style") || "";
+  assert.doesNotMatch(style, /white-space|word-break|overflow-wrap|font-family/);
 });
 
 const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';

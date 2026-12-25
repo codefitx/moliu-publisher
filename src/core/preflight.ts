@@ -1,6 +1,7 @@
 import type { ArticleImage } from "../types";
 import { contentHash } from "./cover";
 import { findProtectedRanges, isWithinRanges, type SourceRange } from "./source";
+import { estimateDraftHtmlSize } from "./wechat-api";
 
 export type PreflightSeverity = "error" | "warn" | "info";
 export type PreflightGroup = "structure" | "width" | "dark" | "images" | "delivery";
@@ -134,6 +135,18 @@ function checkDelivery(input: PreflightInput, issues: PreflightIssue[]): void {
   }
   if ([...input.author.trim()].length > 16) {
     push(issues, { id: "delivery:author-long", group: "delivery", severity: "warn", title: `作者 ${[...input.author.trim()].length} 字，超过草稿接口上限`, detail: "直连草稿箱的作者上限是 16 字，超过会被拒绝；手动复制到公众号后台仍可能可用。" });
+  }
+  const estimated = estimateDraftHtmlSize(input.html, 80);
+  if (estimated.characters >= 20000 || estimated.bytes >= 1024 * 1024) {
+    push(issues, {
+      id: "delivery:content-long",
+      group: "delivery",
+      severity: "warn",
+      title: estimated.characters >= 20000
+        ? `正文约 ${estimated.characters} 字符，超过草稿接口上限`
+        : `正文约 ${Math.round(estimated.bytes / 1024)} KB，超过草稿接口上限`,
+      detail: "直连草稿箱上限为 2 万字符且小于 1 MB，超出时会被微信拒绝；手动复制到公众号后台通常仍可使用。",
+    });
   }
   if (!input.hasCover) {
     push(issues, { id: "delivery:cover-missing", group: "delivery", severity: "info", title: "还没有封面", detail: "公众号可以无封面，但分享卡会缺少图片。可在「封面」面板生成一张。", action: "cover" });

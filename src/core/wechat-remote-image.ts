@@ -39,8 +39,13 @@ export async function fetchRemoteImage(url: string, transport: WechatTransport):
   if (bytes.byteLength > DOWNLOAD_LIMIT) throw new Error("外链图片超过 10 MB，请先保存到本地并压缩。");
   const headers = response.headers || {};
   const contentType = Object.entries(headers).find(([key]) => key.toLowerCase() === "content-type")?.[1];
-  const mime = (contentType?.split(";")[0].trim().toLowerCase() || imageMime(target.pathname) || "").toLowerCase();
-  if (!SUPPORTED.has(mime)) throw new Error(`外链内容不是可转换的图片${mime ? `（${mime}）` : "，缺少图片 Content-Type"}。`);
+  const rawMime = contentType?.split(";")[0].trim().toLowerCase() || "";
+  const normalizedHeader = rawMime === "image/jpg" ? "image/jpeg" : rawMime;
+  const fallbackMime = !normalizedHeader || normalizedHeader === "application/octet-stream" || normalizedHeader === "binary/octet-stream"
+    ? (imageMime(target.pathname) || "")
+    : "";
+  const mime = fallbackMime || normalizedHeader;
+  if (!SUPPORTED.has(mime)) throw new Error(`外链内容不是可转换的图片${rawMime ? `（${rawMime}）` : "，缺少图片 Content-Type"}。`);
   return { bytes, mime };
 }
 

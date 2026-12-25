@@ -37,19 +37,23 @@ export function renderCoverSvg({ title, label, number, accountName, legacyDecora
   if (lines.length > 3 || lines.some(line => Array.from(line).reduce((n, c) => n + (/[A-Za-z0-9\s]/.test(c) ? .6 : 1), 0) > 24)) throw new Error("标题最多排三行，请缩短文字或用 | 调整分行。");
   const fontSize = lines.length > 2 ? 33 : 41;
   const titleSvg = lines.map((line, index) => `<text x="45" y="${lines.length > 2 ? 137 + index * 47 : 181 + index * 56}" class="title" font-size="${fontSize}">${escapeHtml(line)}</text>`).join("");
-  const numberSvg = number.trim() ? `<text x="190" y="51" class="meta">/ ${escapeHtml(number.trim())}</text>` : "";
-  const steps = ["问题", "方法", "实践"].map((step, index) => {
-    const y = 71 + index * 101;
-    const arrow = index < 2 ? `<path d="M750 ${y + 56}v33" stroke="${accent}" stroke-width="1.5"/><path d="M746 ${y + 84}l4 7 4-7" fill="${accent}"/>` : "";
-    return `${arrow}<rect x="665" y="${y}" width="170" height="56" rx="11" fill="#1c2e42" stroke="${accent}" stroke-opacity=".55"/><text x="682" y="${y + 23}" class="step">0${index + 1}</text><text x="728" y="${y + 24}" class="stepLabel">${step}</text>`;
-  }).join("");
+  const labelUnits = Array.from(displayLabel).reduce((sum, ch) => sum + (/[\x20-\x7e]/.test(ch) ? 0.62 : 1.05), 0);
+  const pillWidth = displayLabel ? Math.max(88, Math.min(480, Math.ceil(labelUnits * 14 + 32))) : 0;
+  const numberX = displayLabel ? 45 + pillWidth + 14 : 45;
+  const labelSvg = displayLabel
+    ? `<rect x="45" y="38" width="${pillWidth}" height="30" rx="15" fill="#17303c" stroke="${accent}" stroke-opacity=".7"/><text x="${45 + pillWidth / 2}" y="53" text-anchor="middle" dominant-baseline="central" class="label" fill="${accent}">${escapeHtml(displayLabel)}</text>`
+    : "";
+  const numberSvg = number.trim()
+    ? `<text x="${numberX}" y="53" dominant-baseline="central" class="meta">/ ${escapeHtml(number.trim())}</text>`
+    : "";
+  const motif = `<g opacity=".9"><rect x="664" y="64" width="176" height="254" rx="14" fill="#16283c" fill-opacity=".55" stroke="${accent}" stroke-opacity=".18"/><rect x="688" y="96" width="84" height="8" rx="4" fill="${accent}" fill-opacity=".45"/><rect x="688" y="122" width="128" height="6" rx="3" fill="#9fb2c7" fill-opacity=".22"/><rect x="688" y="140" width="112" height="6" rx="3" fill="#9fb2c7" fill-opacity=".18"/><rect x="688" y="158" width="96" height="6" rx="3" fill="#9fb2c7" fill-opacity=".14"/><rect x="688" y="196" width="128" height="88" rx="10" fill="${accent}" fill-opacity=".08" stroke="${accent}" stroke-opacity=".28"/><path d="M708 262l28-32 22 20 26-34 20 46" fill="none" stroke="${accent}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-opacity=".5"/></g>`;
   return `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="383" viewBox="0 0 900 383">
   <defs><linearGradient id="bg" x2="0" y2="1"><stop stop-color="#0e182b"/><stop offset="1" stop-color="#16263a"/></linearGradient>
-  <style>.title{font-family:'Arial Unicode MS','PingFang SC',sans-serif;font-weight:700;fill:#f6f9fc}.label{font:700 13px Arial,sans-serif;letter-spacing:.5px}.meta{font:700 14px Arial,sans-serif;fill:#99a9bc}.small{font:14px 'Arial Unicode MS','PingFang SC',sans-serif;fill:#aab9cb}.step{font:700 13px Arial,sans-serif;fill:${accent}}.stepLabel{font:18px 'Arial Unicode MS','PingFang SC',sans-serif;fill:#eff5fa}</style></defs>
+  <style>.title{font-family:'Arial Unicode MS','PingFang SC',sans-serif;font-weight:700;fill:#f6f9fc}.label{font:700 13px Arial,sans-serif;letter-spacing:.5px}.meta{font:700 14px Arial,sans-serif;fill:#99a9bc}.small{font:14px 'Arial Unicode MS','PingFang SC',sans-serif;fill:#aab9cb}</style></defs>
   <rect width="900" height="383" fill="url(#bg)"/><circle cx="790" cy="30" r="170" fill="${accent}" opacity=".035"/><circle cx="720" cy="400" r="150" fill="${accent}" opacity=".025"/>
-  ${displayLabel ? `<rect x="45" y="38" width="134" height="30" rx="15" fill="#17303c" stroke="${accent}" stroke-opacity=".7"/><text x="58" y="51" class="label" fill="${accent}">${escapeHtml(displayLabel)}</text>` : ""}${numberSvg}
+  ${labelSvg}${numberSvg}
   <text x="45" y="103" class="small">${escapeHtml(displayAccount)}${legacyDecorations ? " · 独立创作" : ""}</text>${titleSvg}
-  ${legacyDecorations ? `<rect x="45" y="322" width="14" height="17" rx="3" fill="${accent}"/><text x="70" y="337" class="small">记录问题，也记录方法与验证</text>` : ""}${steps}
+  ${legacyDecorations ? `<rect x="45" y="322" width="14" height="17" rx="3" fill="${accent}"/><text x="70" y="337" class="small">记录问题，也记录方法与验证</text>` : ""}${motif}
   </svg>`;
 }
 

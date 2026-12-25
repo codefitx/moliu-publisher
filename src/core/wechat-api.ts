@@ -52,6 +52,28 @@ export class WechatApiError extends Error {
 
 const API = "https://api.weixin.qq.com/cgi-bin";
 
+/** Estimates post-upload draft HTML size by replacing data/external image URLs with a fixed-length placeholder. */
+export function estimateDraftHtmlSize(html: string, imageUrlLength = 80): { characters: number; bytes: number } {
+  const placeholder = `https://mmbiz.qpic.cn/${"x".repeat(Math.max(0, imageUrlLength - 22))}`;
+  const estimated = html.replace(/\bsrc\s*=\s*(["'])([\s\S]*?)\1/gi, (match, quote: string, raw: string) => {
+    const src = raw.trim();
+    if (/^data:image\//i.test(src)) return `src=${quote}${placeholder}${quote}`;
+    if (/^(?:https?:)?\/\//i.test(src)) {
+      try {
+        const host = new URL(src.startsWith("//") ? `https:${src}` : src).hostname.toLowerCase();
+        if (host !== "mmbiz.qpic.cn") return `src=${quote}${placeholder}${quote}`;
+      } catch {
+        return `src=${quote}${placeholder}${quote}`;
+      }
+    }
+    return match;
+  });
+  return {
+    characters: [...estimated].length,
+    bytes: new TextEncoder().encode(estimated).length,
+  };
+}
+
 /** Validates the fields WeChat's draft API enforces before any network call. */
 export function validateArticleForDraft(article: WechatArticlePayload): void {
   const titleLength = [...article.title].length;

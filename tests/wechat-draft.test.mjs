@@ -268,3 +268,34 @@ test("uppercase DATA:image/ URLs are uploaded as body images", async () => {
   assert.equal(prepared.uploadedImages, 1);
   assert.match(prepared.article.content, /mmbiz\.qpic\.cn/);
 });
+
+test("oversized draft HTML stops before uploading body images, while large data URLs are not miscounted", async () => {
+  const fake = client();
+  await assert.rejects(prepareDraft({
+    title: "标题",
+    author: "",
+    html: `<section><img src="${png}">${"长".repeat(20000)}</section>`,
+    plainText: "正文",
+    images: [local],
+    coverBytes: new Uint8Array([1]).buffer,
+    coverMime: "image/png",
+    client: fake,
+  }), /2 万字符/);
+  assert.equal(fake.calls.body.length, 0);
+  assert.equal(fake.calls.cover, 0);
+
+  const hugeDataUrl = `data:image/png;base64,${"A".repeat(25000)}`;
+  const okFake = client();
+  await prepareDraft({
+    title: "标题",
+    author: "",
+    html: `<section><p>短正文</p><img src="${hugeDataUrl}"></section>`,
+    plainText: "短正文",
+    images: [{ number: 1, label: "图", source: hugeDataUrl, kind: "embedded", dataUrl: hugeDataUrl }],
+    coverBytes: new Uint8Array([1]).buffer,
+    coverMime: "image/png",
+    client: okFake,
+  });
+  assert.equal(okFake.calls.body.length, 1);
+  assert.equal(okFake.calls.cover, 1);
+});
