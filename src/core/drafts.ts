@@ -25,7 +25,7 @@ function coverMediaRecords(value: unknown): PublisherSettings["wechatCoverMedia"
     result[key] = {
       mediaId: item.mediaId,
       uploadedAt,
-      // Records saved before 0.9.0 have no last-use time; fall back to the upload time.
+      // Older cover cache entries may omit usedAt; fall back to uploadedAt.
       usedAt: finite(item.usedAt) ?? uploadedAt,
     };
   }
@@ -56,9 +56,8 @@ export function readDraft(value: unknown, settings: PublisherSettings, legacy = 
   }
   draft.coverPath = typeof source.coverPath === "string" ? source.coverPath : null;
   draft.draftMediaId = typeof source.draftMediaId === "string" ? source.draftMediaId : "";
-  // Before 0.9.0 a draft could only have been created with the one configured
-  // account. Adopt it, otherwise every upgraded article would create a second
-  // remote draft instead of updating the first.
+  // Older drafts saved before multi-account binding adopt the currently
+  // configured account so they update in place instead of creating duplicates.
   draft.draftAppId = typeof source.draftAppId === "string" ? source.draftAppId
     : draft.draftMediaId ? settings.wechatAppId.trim() : "";
   draft.draftUpdatedAt = typeof source.draftUpdatedAt === "number" && Number.isFinite(source.draftUpdatedAt) ? source.draftUpdatedAt : 0;

@@ -2,7 +2,7 @@ import obsidianmd from "eslint-plugin-obsidianmd";
 
 export default [
   {
-    ignores: ["main.js", "dist/**", "node_modules/**", ".claude/**"],
+    ignores: ["main.js", "dist/**", "node_modules/**"],
   },
   ...obsidianmd.configs.recommended,
   {

@@ -167,13 +167,13 @@ export default class EditorialPublisherPlugin extends Plugin {
       const leaves = this.app.workspace.getLeavesOfType(WORKSPACE_VIEW_TYPE);
       for (const leaf of leaves) {
         const apply = () => {
-          // 延迟视图加载期间用户可能又切了笔记，以加载完成时的活动文件为准
+          // The user may switch notes while a deferred view loads; follow whichever file is active now.
           const target = chooseFollowFile(this.app.workspace.getActiveFile(), file);
           if (!target) return;
           const view = leaf.view;
           if (view instanceof EditorialWorkspaceView) view.followFile(target);
         };
-        // 布局恢复的延迟视图要先加载，才能拿到真正的视图实例
+        // Load deferred views from restored layouts before accessing the view instance.
         if (leaf.isDeferred) void leaf.loadIfDeferred().then(apply).catch((error: unknown) => this.reportError(error));
         else apply();
       }
@@ -205,8 +205,8 @@ export default class EditorialPublisherPlugin extends Plugin {
     if (!(view instanceof EditorialWorkspaceView)) {
       throw new Error("无法加载墨流排版视图");
     }
-    // 视图就绪后再取活动文件，避免延迟加载期间拿到过期的活动笔记。新建视图
-    // 的 setState 已经载入过活动笔记，只有文件确实不同才再刷新一次。
+    // Read the active file after the view is ready. Newly opened views already
+    // loaded it in setState, so only refresh when the file differs.
     const active = this.app.workspace.getActiveFile();
     const loaded = view.getState().file;
     if (existed || (active?.extension === "md" && loaded !== active.path)) {
