@@ -11,6 +11,8 @@ Pasting Obsidian Markdown straight into the WeChat Official Account editor usual
 
 Desktop only, requires **Obsidian 1.15.0+**. The plugin UI is currently in Simplified Chinese.
 
+![Moliu Publisher live sidebar preview in Obsidian](assets/preview.png)
+
 ## Features
 
 - **Live sidebar preview**: Follow the active note or pin one article. Title, author, theme, cover, and footer are saved per note. Run a command to open it in the main editor when you want more room.
