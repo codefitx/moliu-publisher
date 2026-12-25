@@ -70,7 +70,7 @@ const original = '<section style="color:#222"><p><span leaf="">正文</span></p>
 test("paste self-check modal renders a matching report", () => {
   const modal = new PasteCheckModal({}, original, "标题");
   modal.onOpen();
-  assert.match(modal.titleEl.textContent, /粘贴自检/);
+  assert.match(modal.titleEl.textContent, /粘贴测试/);
   assert.match(modal.contentEl.textContent, /还没有粘贴内容/);
   if (!modal.target) {
     const fallback = document.createElement("div");

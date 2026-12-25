@@ -70,7 +70,7 @@ export function comparePastedHtml(originalHtml: string, pastedHtml: string): Pas
       items.push({ id: "paste:data-images", level: "error", title: "内嵌图片地址被移除", detail: `原文有 ${original.dataImage} 张 data URL 图片，粘贴后剩 ${pasted.dataImage} 张。请改用补图材料，或考虑直连微信上传。` });
     }
     if (original.imageDataW > 0 && pasted.imageDataW < original.imageDataW) {
-      items.push({ id: "paste:data-w", level: "info", title: "图片的 data-w 宽度标记减少", detail: "部分图片可能在不同屏幕下宽度比例不一致；微信官方校验器会用这个标记兜底。" });
+      items.push({ id: "paste:data-w", level: "info", title: "图片的 data-w 宽度标记减少", detail: "部分图片可能在不同屏幕下宽度比例不一致；微信会用这个标记辅助计算宽度。" });
     }
     if (pasted.table < original.table) {
       items.push({ id: "paste:table", level: "error", title: "表格丢失", detail: `原文 ${original.table} 个表格，粘贴后 ${pasted.table} 个。` });

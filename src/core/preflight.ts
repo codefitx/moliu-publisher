@@ -104,8 +104,8 @@ export function summarize(report: PreflightReport): PreflightSummary {
         ? `可复制 · ${infos} 项提示`
         : "可复制";
   const detail = errors || warnings
-    ? "复制不会被阻断；建议先处理或确认下面几项。"
-    : "本地检查未发现阻断项。仍需粘贴到公众号后台确认图片与样式。";
+    ? "复制不受影响，建议先确认下面几项。"
+    : "没有发现明显问题。仍需粘贴到公众号后台确认图片和样式。";
   return { status, errors, warnings, infos, total: report.issues.length, label, detail };
 }
 
@@ -162,7 +162,7 @@ function checkSyntax(markdown: string, issues: PreflightIssue[]): void {
 
   const callout = firstLine(/^[ \t]*>[ \t]*\[![^\]]+\][^\n]*/gm);
   if (callout.count) {
-    push(issues, { id: "syntax:callout", group: "structure", severity: "warn", title: "Obsidian callout 会以普通引用块导出", detail: `共 ${callout.count} 处；\`[!tip]\` 等标记会出现在正文里。先改成普通引用，或等组件化支持。`, line: callout.line, action: "source" });
+    push(issues, { id: "syntax:callout", group: "structure", severity: "warn", title: "Obsidian callout 会以普通引用块导出", detail: `共 ${callout.count} 处；\`[!tip]\` 等标记会出现在正文里。建议改成普通引用。`, line: callout.line, action: "source" });
   }
 
   const footnote = firstLine(/\[\^[^\]\n]+\]/g);
@@ -197,7 +197,7 @@ function checkSyntax(markdown: string, issues: PreflightIssue[]): void {
   }
   const unclosedComment = unclosedCommentLine(markdown, ranges);
   if (unclosedComment !== undefined) {
-    push(issues, { id: "syntax:html-comment-unclosed", group: "structure", severity: "error", title: "HTML 注释没有闭合，其后的正文不会导出", detail: `第 ${unclosedComment} 行的 \`<!--\` 没有对应的 \`-->\`。按 CommonMark 规则，注释会一直延伸到文末，预览、复制和草稿都会缺少其后的全部内容。补上 \`-->\` 即可恢复。`, line: unclosedComment, action: "source" });
+    push(issues, { id: "syntax:html-comment-unclosed", group: "structure", severity: "error", title: "HTML 注释没有闭合，其后的正文不会导出", detail: `第 ${unclosedComment} 行的 \`<!--\` 没有对应的 \`-->\`，后面的内容都会被当成注释，预览、复制和存草稿都会缺少这部分。补上 \`-->\` 即可恢复。`, line: unclosedComment, action: "source" });
   }
 
   let embedded = 0;
@@ -220,7 +220,7 @@ function checkSyntax(markdown: string, issues: PreflightIssue[]): void {
     push(issues, { id: "syntax:embed", group: "structure", severity: "warn", title: "笔记嵌入会原样输出", detail: `共 ${embedded} 处；只有图片嵌入会被内联，笔记、PDF、Canvas 嵌入不会展开。`, line: embeddedLine, action: "source" });
   }
   if (links) {
-    push(issues, { id: "syntax:wikilink", group: "structure", severity: "warn", title: "双链会原样输出", detail: `共 ${links} 处；微信不支持 Obsidian 双链。可以改成文字、普通链接，或等「往期推荐」支持。`, line: linksLine, action: "source" });
+    push(issues, { id: "syntax:wikilink", group: "structure", severity: "warn", title: "双链会原样输出", detail: `共 ${links} 处；微信不支持 Obsidian 双链。建议改成普通文字或链接。`, line: linksLine, action: "source" });
   }
 
   const blockRef = firstLine(/[ \t]\^[A-Za-z0-9-]+[ \t]*$/gm);
@@ -372,11 +372,11 @@ function checkStructure(html: string, issues: PreflightIssue[]): void {
     return;
   }
   if (root.tagName !== "SECTION") {
-    push(issues, { id: "structure:root", group: "structure", severity: "warn", title: `导出根节点是 <${root.tagName.toLowerCase()}>`, detail: "微信编辑器更适应 section 容器；建议保留 finalize 步骤。" });
+    push(issues, { id: "structure:root", group: "structure", severity: "warn", title: `导出根节点是 <${root.tagName.toLowerCase()}>`, detail: "微信编辑器更适应 section 容器，正文外层建议使用 section。" });
   }
   const legacy = doc.querySelectorAll("article,header,footer");
   if (legacy.length) {
-    push(issues, { id: "structure:legacy", group: "structure", severity: "error", title: "导出仍包含 article/header/footer", detail: "这些容器可能在粘贴时被改写，请检查 finalize 步骤。" });
+    push(issues, { id: "structure:legacy", group: "structure", severity: "error", title: "导出仍包含 article/header/footer", detail: "这些标签在粘贴时可能被微信改写。" });
   }
   const classes = doc.querySelectorAll("[class]");
   if (classes.length) {

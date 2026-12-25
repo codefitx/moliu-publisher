@@ -220,7 +220,7 @@ export async function prepareAssets(app: App, file: TFile, content: string): Pro
         } else if (kind === "embedded") {
           decodeImageData(ref.source);
           image.dataUrl = ref.source;
-        } else if (kind === "temporary") throw new Error("临时图片地址无法交接，请保存原图后补传。");
+        } else if (kind === "temporary") throw new Error("临时图片地址无法导出或上传，请保存原图后补传。");
       } catch (error) { image.issue = error instanceof Error ? error.message : "图片读取失败，请重新选择。"; }
       loaded.set(ref.source, { source: image.source, dataUrl: image.dataUrl, issue: image.issue });
     }

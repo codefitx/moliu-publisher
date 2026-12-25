@@ -3,7 +3,7 @@
   "name": "Moliu Publisher",
   "version": "0.1.0-beta.2",
   "minAppVersion": "1.15.0",
-  "description": "Turn Markdown notes into polished WeChat articles with covers, device previews, a local preflight, a paste self-check and draft-box sync.",
+  "description": "Format Markdown notes for WeChat Official Account with covers, phone preview, pre-publish checks, and optional draft box sync.",
   "author": "老卫工坊",
   "isDesktopOnly": true
 }

@@ -179,7 +179,7 @@ export class EditorialWorkspaceView extends ItemView {
     for (const item of publisherThemes) this.themeSelect.createEl("option", { text: item.name, value: item.id, attr: { title: `${item.name} · ${item.description}` } });
     this.themeSelect.addEventListener("change", () => { this.draft.theme = this.themeSelect?.value || "editorial"; this.updateThemeSwatch(); this.edited(); });
     const tools = toolbar.createDiv({ cls: "ml-document-tools" });
-    for (const [mode, label, icon] of [["info", "文章信息", "file-text"], ["cover", "封面", "image"], ["preflight", "体检", "check-circle"]] as const) {
+    for (const [mode, label, icon] of [["info", "文章信息", "file-text"], ["cover", "封面", "image"], ["preflight", "检查", "check-circle"]] as const) {
       const button = this.button(tools, label, () => this.openPanel(mode, button), "ml-tool");
       setIcon(button.createSpan({ cls: "ml-tool-icon" }), icon); button.setAttribute("aria-expanded", "false"); button.dataset.panel = mode;
       if (mode === "preflight") this.preflightButton = button;
@@ -213,7 +213,7 @@ export class EditorialWorkspaceView extends ItemView {
     const footerStatus = footer.createDiv({ cls: "ml-footer-status" });
     this.imagesButton = this.button(footerStatus, "读取图片状态…", () => { if (this.imagesButton) this.openPanel("images", this.imagesButton); }, "ml-image-summary");
     this.imagesButton.dataset.panel = "images"; this.imagesButton.setAttribute("aria-expanded", "false");
-    this.preflightStatusEl = this.button(footerStatus, "体检待运行", () => this.openPanel("preflight", this.preflightStatusEl ?? footerStatus), "ml-preflight-status");
+    this.preflightStatusEl = this.button(footerStatus, "检查待运行", () => this.openPanel("preflight", this.preflightStatusEl ?? footerStatus), "ml-preflight-status");
     this.preflightStatusEl.setAttribute("aria-live", "polite"); this.preflightStatusEl.dataset.severity = "info";
     const copyActions = footer.createDiv({ cls: "ml-copy-actions" });
     this.metadataCopyButton(copyActions, "title");
@@ -365,7 +365,7 @@ export class EditorialWorkspaceView extends ItemView {
     this.imagesPanel?.toggle(mode === "images"); this.preflightPanel?.toggle(mode === "preflight");
     if (mode === "images") this.renderImageList();
     if (mode === "preflight") { this.renderPreflight(); void this.checkPreflight(false); }
-    this.panelTitle?.setText(mode === "info" ? "文章信息" : mode === "cover" ? "封面（可选）" : mode === "preflight" ? "发布预检" : "图片与补图");
+    this.panelTitle?.setText(mode === "info" ? "文章信息" : mode === "cover" ? "封面（可选）" : mode === "preflight" ? "发前检查" : "图片与补图");
     this.syncFields(); this.updatePanelInert(); this.updateExpanded();
     this.panel?.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
   }
@@ -637,29 +637,29 @@ export class EditorialWorkspaceView extends ItemView {
       const count = report ? report.issues.filter((issue) => issue.severity !== "info").length : 0;
       this.preflightButton.dataset.count = count ? String(count) : "";
       this.preflightButton.dataset.severity = summary?.status ?? "info";
-      this.preflightButton.setAttribute("aria-label", count ? `体检，${count} 项${summary?.status === "error" ? "需处理" : "待确认"}` : "体检");
-      this.preflightButton.title = "发布预检：结构、宽度、深色、图片与交付字段";
+      this.preflightButton.setAttribute("aria-label", count ? `发前检查，${count} 项${summary?.status === "error" ? "需处理" : "待确认"}` : "发前检查");
+      this.preflightButton.title = "发前检查：结构、宽度、深色、图片与文章信息";
     }
     const el = this.preflightStatusEl;
     if (!el) return;
     if (this.loading) {
-      el.setText("预览更新中…"); el.dataset.severity = "info"; el.title = "预览更新完成后会自动体检";
+      el.setText("预览更新中…"); el.dataset.severity = "info"; el.title = "预览更新完成后会自动检查";
       return;
     }
     if (this.preflightChecking) {
-      el.setText("体检中…"); el.dataset.severity = "info"; el.title = "正在测量 320/393/427/677px 宽度和微信深色对比度";
+      el.setText("检查中…"); el.dataset.severity = "info"; el.title = "正在测量 320/393/427/677px 宽度和微信深色对比度";
       return;
     }
     if (!report || !this.article) {
-      el.setText("体检待运行"); el.dataset.severity = "info"; el.title = "打开体检，检查这篇的交付风险";
+      el.setText("检查待运行"); el.dataset.severity = "info"; el.title = "打开发前检查，排查发布前的问题";
       return;
     }
     const current = summary ?? summarize(report);
     const stale = this.preflightStale;
     const measured = report.measured ? "" : " · 待测宽高";
-    el.setText(stale ? "内容已变 · 待复检" : `${current.label}${measured}`);
+    el.setText(stale ? "内容已变 · 待重检" : `${current.label}${measured}`);
     el.dataset.severity = stale ? "warn" : current.status;
-    el.title = stale ? "内容或封面已变化，体检结果需要重跑。" : current.detail;
+    el.title = stale ? "内容或封面已变化，需要重新检查。" : current.detail;
   }
   private toSourceLine(bodyLine: number): number {
     return this.sourceLineMap[bodyLine - 1] ?? (bodyLine + this.sourceLineOffset);
@@ -770,7 +770,7 @@ export class EditorialWorkspaceView extends ItemView {
     }
   }
   openPasteCheck(): void {
-    if (!this.article) { new Notice("先打开一篇笔记再自检。"); return; }
+    if (!this.article) { new Notice("先打开一篇笔记再测试粘贴。"); return; }
     if (this.preflightStale) this.renderCurrentArticle();
     new PasteCheckModal(this.app, () => this.article?.html ?? "", this.draft.title, () => this.copyArticle()).open();
   }
@@ -780,9 +780,9 @@ export class EditorialWorkspaceView extends ItemView {
     const text = formatPreflightReport(this.draft.title || article.title, report, this.preflightStale, (line) => this.toSourceLine(line));
     try {
       await copyPlainText(text, this.contentEl.win);
-      new Notice("预检报告已复制。");
+      new Notice("检查报告已复制。");
     } catch (error) {
-      new Notice(`预检报告复制失败：${this.errorText(error)}`);
+      new Notice(`检查报告复制失败：${this.errorText(error)}`);
     }
   }
   private message(text: string, error = false): void { this.messageEl?.setText(text); this.messageEl?.toggleClass("ml-error", error); this.messageEl?.show(); }
@@ -882,9 +882,9 @@ export class EditorialWorkspaceView extends ItemView {
       if (this.closed || file !== this.articleFile || !this.article || this.loading) return;
       const summary = imageSummary(this.article.images);
       const check = this.preflightReport ? summarize(this.preflightReport) : null;
-      const pending = check && check.errors + check.warnings > 0 ? `体检还有 ${check.errors + check.warnings} 项待确认。` : "";
+      const pending = check && check.errors + check.warnings > 0 ? `发前检查还有 ${check.errors + check.warnings} 项待确认。` : "";
       const result = await copyRichText(this.article.html, this.article.plainText, this.contentEl.win);
-      new Notice(result === "rich" ? `正文已复制，请粘贴到公众号正文区。${summary}。${pending}标题需单独复制；保存、重开检查，缺图时使用补图材料。可用「粘贴自检」确认浏览器粘贴结果。` : `已复制纯文本，排版和图片未保留。${pending}请重试富文本复制，并查看图片清单。`, 7000);
+      new Notice(result === "rich" ? `正文已复制，请粘贴到公众号正文区。${summary}。${pending}标题需单独复制；保存、重开检查，缺图时使用补图材料。可用「粘贴测试」确认浏览器粘贴结果。` : `已复制纯文本，排版和图片未保留。${pending}请重试富文本复制，并查看图片清单。`, 7000);
     } catch (error) { new Notice(`复制失败，请重试。${this.errorText(error)}`); }
     finally { this.copying = false; this.updateActions(); this.restoreCopyFocus(trigger, file); }
   }

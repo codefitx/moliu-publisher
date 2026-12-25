@@ -119,7 +119,7 @@ export default class EditorialPublisherPlugin extends Plugin {
     });
     this.addCommand({
       id: "check-paste",
-      name: "粘贴自检",
+      name: "粘贴测试",
       checkCallback: (checking) => {
         if (!this.hasActiveMarkdownFile()) return false;
         if (!checking) {
@@ -203,7 +203,7 @@ export default class EditorialPublisherPlugin extends Plugin {
     if (leaf.isDeferred) await leaf.loadIfDeferred();
     const view = leaf.view;
     if (!(view instanceof EditorialWorkspaceView)) {
-      throw new Error("无法加载墨流工作台视图");
+      throw new Error("无法加载墨流排版视图");
     }
     // 视图就绪后再取活动文件，避免延迟加载期间拿到过期的活动笔记。新建视图
     // 的 setState 已经载入过活动笔记，只有文件确实不同才再刷新一次。
@@ -269,7 +269,7 @@ class EditorialSettingTab extends PluginSettingTab {
         { name: "默认作者", desc: "可单独复制到公众号作者栏，不自动写入正文。", control: { type: "text", key: "authorName", defaultValue: "", placeholder: "选填" } },
       ] },
       { type: "group", heading: "默认排版", items: [
-        { name: "默认排版主题", desc: "新建排版时使用，可在工作台切换。", control: { type: "dropdown", key: "theme", defaultValue: "editorial", options: Object.fromEntries(publisherThemes.map(t => [t.id, `${t.name} · ${t.description}`])) } },
+        { name: "默认排版主题", desc: "新建排版时使用，可在排版面板切换。", control: { type: "dropdown", key: "theme", defaultValue: "editorial", options: Object.fromEntries(publisherThemes.map(t => [t.id, `${t.name} · ${t.description}`])) } },
       ] },
       { type: "group", heading: "默认正文装饰（可选）", items: [
         { name: "默认栏目", desc: "添加在正文开头，也用于生成封面。留空不显示。", control: { type: "text", key: "defaultLabel", placeholder: "留空不显示", defaultValue: "" } },

@@ -486,7 +486,7 @@ test('the workspace shell opens with the preflight panel and footer status', asy
   assert.equal(v.themeSwatch.style.getPropertyValue('--ml-swatch-accent'), '#2563a8');
   assert.equal(v.draft.theme, 'tutorial-blue');
   assert.equal(v.preflightButton.dataset.panel, 'preflight');
-  assert.match(v.preflightStatusEl.textContent, /体检待运行/);
+  assert.match(v.preflightStatusEl.textContent, /检查待运行/);
   assert.match(v.preflightPanel.textContent, /尚未检查/);
   assert.ok(v.surface.frame);
   await v.onClose();

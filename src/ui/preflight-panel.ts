@@ -22,7 +22,7 @@ const PREFLIGHT_GROUPS: { id: PreflightIssue["group"]; name: string }[] = [
   { id: "width", name: "宽度" },
   { id: "dark", name: "深色模式" },
   { id: "images", name: "图片与补图" },
-  { id: "delivery", name: "交付字段" },
+  { id: "delivery", name: "文章信息" },
 ];
 
 export function locateMeasuredIssue(sourceBody: string, issue: PreflightIssue): PreflightIssue {
@@ -35,16 +35,16 @@ export function locateMeasuredIssue(sourceBody: string, issue: PreflightIssue): 
 export function formatPreflightReport(title: string, report: PreflightReport, stale: boolean, toSourceLine: (line: number) => number): string {
   const summary = summarize(report);
   const lines = [
-    `# 发布预检 · ${title}`,
+    `# 发前检查 · ${title}`,
     "",
     `状态：${summary.label}`,
     `检查时间：${new Date(report.checkedAt).toLocaleString("zh-CN")}`,
-    `范围：${report.measured ? "结构、宽度、深色、图片、交付字段" : "结构、图片、交付字段（宽度与深色未完成）"}`,
+    `范围：${report.measured ? "结构、宽度、深色、图片、文章信息" : "结构、图片、文章信息（宽度与深色未完成）"}`,
     ...(stale ? ["注意：当前内容或封面已变化，报告可能已过期。"] : []),
     "",
     ...report.issues.map((issue) => `- [${issue.severity}] ${issue.group} · ${issue.title}${issue.line ? `（第 ${toSourceLine(issue.line)} 行）` : ""}${issue.detail ? `：${issue.detail}` : ""}`),
     "",
-    "本地预检不等于公众号后台验收。",
+    "本地检查仅供参考，最终效果请以公众号后台为准。",
   ];
   return lines.join("\n");
 }
@@ -58,7 +58,7 @@ export function renderPreflightPanel(panel: HTMLElement, state: PreflightPanelSt
   card.createEl("strong", { text: checking ? "正在检查…" : summary?.label ?? "尚未检查" });
   const detail = checking
     ? "正在测量 320 / 393 / 427 / 677px 宽度和微信深色对比度。"
-    : `${summary?.detail ?? "检查结构、宽度、深色、图片和交付字段。所有检查在本地完成。"}${report?.measured ? " 含宽度与深色检查。" : ""}`;
+    : `${summary?.detail ?? "检查结构、宽度、深色、图片和文章信息，全程在本地完成。"}${report?.measured ? " 含宽度与深色检查。" : ""}`;
   card.createEl("p", { text: detail });
   const bar = head.createDiv({ cls: "ml-preflight-actions" });
   const refresh = textButton(bar, checking ? "检查中…" : "重新检查", actions.onRecheck);
@@ -66,7 +66,7 @@ export function renderPreflightPanel(panel: HTMLElement, state: PreflightPanelSt
   if (report) {
     textButton(bar, "复制报告", actions.onCopyReport);
     if (hasArticle) {
-      textButton(bar, "粘贴自检", actions.onOpenPasteCheck);
+      textButton(bar, "粘贴测试", actions.onOpenPasteCheck);
       textButton(bar, "存草稿", actions.onSendDraft);
     }
   }
@@ -89,7 +89,7 @@ export function renderPreflightPanel(panel: HTMLElement, state: PreflightPanelSt
   if (!shown) {
     panel.createEl("p", { cls: "ml-preflight-empty", text: "没有发现本地可检测的问题。仍需粘贴到后台确认图片和样式。" });
   }
-  panel.createEl("p", { cls: "ml-preflight-footnote", text: "本地预检不等于公众号后台验收；图片是否转存、样式是否保留，仍需粘贴、保存重开和手机预览确认。" });
+  panel.createEl("p", { cls: "ml-preflight-footnote", text: "本地检查仅供参考；图片是否转存、样式是否保留，仍需在公众号后台保存重开并用手机预览确认。" });
 }
 
 function renderIssue(parent: HTMLElement, issue: PreflightIssue, toSourceLine: (line: number) => number, actions: PreflightPanelActions): void {

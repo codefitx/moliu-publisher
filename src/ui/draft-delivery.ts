@@ -85,14 +85,14 @@ export async function executeDraftSave(options: DraftSaveOptions): Promise<void>
       onProgress: progress,
     });
     const { mediaId, created } = saved;
-    let readbackNote = "已回读确认标题和封面";
+    let readbackNote = "已核对标题和封面";
     try {
       const remote = await client.getDraft(mediaId);
       if (remote.title !== saved.prepared.article.title || remote.thumbMediaId !== saved.prepared.coverMediaId) {
-        readbackNote = "回读的标题或封面与本次提交不一致，请到后台核对";
+        readbackNote = "微信返回的标题或封面与本次提交不一致，请到后台核对";
       }
     } catch (error) {
-      readbackNote = `回读确认失败：${error instanceof Error ? error.message : String(error)}`;
+      readbackNote = `保存后核对失败：${error instanceof Error ? error.message : String(error)}`;
     }
     plugin.cacheWechatCoverMedia(appId, saved.prepared.coverHash, saved.prepared.coverMediaId);
     const current = isCurrentFile() ? getCurrentDraft() : plugin.drafts[file.path];

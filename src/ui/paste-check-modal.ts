@@ -11,7 +11,7 @@ export class PasteCheckModal extends Modal {
   }
 
   onOpen(): void {
-    this.titleEl.setText("粘贴自检");
+    this.titleEl.setText("粘贴测试");
     this.modalEl.addClass("ml-paste-modal");
     this.contentEl.empty();
     this.contentEl.addClass("ml-paste-check");

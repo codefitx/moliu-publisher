@@ -144,7 +144,7 @@ export class WechatClient {
   }
 
   async getDraft(mediaId: string): Promise<WechatDraftRecord> {
-    if (!mediaId) throw new WechatApiError("缺少要回读的草稿 media_id。");
+    if (!mediaId) throw new WechatApiError("缺少要查询的草稿 media_id。");
     const data = await this.requestWithToken(`${API}/draft/get`, "POST", JSON.stringify({ media_id: mediaId }), "application/json; charset=utf-8");
     let content: Record<string, unknown> = {};
     if (typeof data.content === "string") {
@@ -159,7 +159,7 @@ export class WechatClient {
     const items = Array.isArray(source.news_item) ? source.news_item : [];
     const first = items[0] && typeof items[0] === "object" ? items[0] as Record<string, unknown> : null;
     if (!first || typeof first.title !== "string" || typeof first.thumb_media_id !== "string") {
-      throw new WechatApiError("微信回读草稿时缺少标题或封面信息。");
+      throw new WechatApiError("微信返回的草稿缺少标题或封面信息。");
     }
     return {
       title: first.title,

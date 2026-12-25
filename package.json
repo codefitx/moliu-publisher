@@ -2,7 +2,7 @@
   "name": "moliu-publisher",
   "version": "0.1.0-beta.2",
   "private": true,
-  "description": "Editorial workspace for WeChat articles in Obsidian",
+  "description": "Format Markdown notes for WeChat Official Account in Obsidian",
   "type": "module",
   "engines": {
     "node": ">=22.12.0"
