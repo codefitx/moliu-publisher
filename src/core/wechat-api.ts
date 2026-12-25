@@ -257,7 +257,7 @@ export function toWechatError(data: Record<string, unknown>): WechatApiError {
     40164: "当前公网 IP 不在公众号 IP 白名单",
     48001: "该公众号没有草稿箱接口权限",
     45009: "接口调用频率超限，请稍后再试",
-    40007: "封面素材 id 无效或已失效",
+    40007: "封面或草稿 media_id 无效或已失效",
     41005: "上传素材缺少文件数据",
     40013: "AppID 无效",
     40005: "图片文件类型不支持，请改用 PNG 或 JPEG",

@@ -28,6 +28,8 @@ export class PreviewSurface {
   private readingButton: HTMLButtonElement;
   private deviceButton: HTMLButtonElement;
   private observer: ResizeObserver;
+  private resizeFrame: number | null = null;
+  private lastResizeKey = "";
   private mode: PreviewMode = "web";
   private oneToOne = false;
   private layout: PreviewLayout = "reading";
@@ -56,7 +58,8 @@ export class PreviewSurface {
     bottom.createSpan({ cls: "ml-home-indicator" }); bottom.createEl("img", { attr: { src: androidNav, alt: "" } });
     this.screen.createSpan({ cls: "ml-device-camera", attr: { "aria-hidden": "true" } });
     this.el.createDiv({ text: "标题区仅供模拟，不随正文复制 · 实际效果以微信预览为准", cls: "ml-device-disclaimer" });
-    this.observer = new ResizeObserver(() => this.resize()); this.observer.observe(this.stage);
+    const Observer = (this.el.win as (Window & { ResizeObserver?: typeof ResizeObserver }) | undefined)?.ResizeObserver ?? ResizeObserver;
+    this.observer = new Observer(() => this.scheduleResize()); this.observer.observe(this.stage);
     this.setLayout("reading");
   }
   setLayout(layout: PreviewLayout): void {
@@ -74,10 +77,31 @@ export class PreviewSurface {
     }
     this.resize();
   }
+  private scheduleResize(): void {
+    if (this.resizeFrame !== null) return;
+    const win = this.el.win as Window | undefined;
+    if (typeof win?.requestAnimationFrame === "function") {
+      this.resizeFrame = win.requestAnimationFrame(() => {
+        this.resizeFrame = null;
+        this.resize();
+      });
+    } else {
+      this.resize();
+    }
+  }
   private resize(): void {
-    if (this.mode === "web") { this.box.removeAttribute("style"); this.device.removeAttribute("style"); return; }
+    if (this.mode === "web") {
+      if (this.lastResizeKey === "web") return;
+      this.lastResizeKey = "web";
+      this.box.removeAttribute("style"); this.device.removeAttribute("style"); return;
+    }
+    const stageWidth = this.stage.clientWidth, stageHeight = this.stage.clientHeight;
+    if (stageWidth <= 0 || stageHeight <= 0) return;
+    const key = `${this.mode}:${this.layout}:${this.oneToOne}:${stageWidth}x${stageHeight}`;
+    if (key === this.lastResizeKey) return;
+    this.lastResizeKey = key;
     const d = devices[this.mode];
-    const { scale, box, frame, transform } = layoutPreview(d, this.stage.clientWidth, this.stage.clientHeight, this.layout, this.oneToOne);
+    const { scale, box, frame, transform } = layoutPreview(d, stageWidth, stageHeight, this.layout, this.oneToOne);
     this.box.setCssProps({ width: `${box[0]}px`, height: `${box[1]}px` });
     this.device.setCssProps({ width: `${frame[0]}px`, height: `${frame[1]}px`, transform });
     this.caption.setText(`${d.name} · ${this.layout === "reading" ? `${d.screenWidth}px 宽` : `${d.screenWidth} × ${d.screenHeight}`} · ${Math.round(scale * 100)}%`);
@@ -94,5 +118,11 @@ export class PreviewSurface {
     // A phone shows no persistent scrollbar; the web preview keeps a thin one.
     this.frame.srcdoc = readingDocument(html, bodyStyle, metadata, androidFont, this.mode === "web" ? "thin" : "none");
   }
-  destroy(): void { this.observer.disconnect(); this.renderVersion++; }
+  destroy(): void {
+    if (this.resizeFrame !== null) {
+      (this.el.win as Window | undefined)?.cancelAnimationFrame?.(this.resizeFrame);
+      this.resizeFrame = null;
+    }
+    this.observer.disconnect(); this.renderVersion++;
+  }
 }

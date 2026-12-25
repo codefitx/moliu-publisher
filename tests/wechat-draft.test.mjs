@@ -250,3 +250,21 @@ test("author length error reports the trimmed length", async () => {
     client: fake,
   }), /作者 17 字/);
 });
+
+test("uppercase DATA:image/ URLs are uploaded as body images", async () => {
+  const fake = client();
+  const dataUrl = "DATA:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  const prepared = await prepareDraft({
+    title: "标题",
+    author: "",
+    html: `<section><p><img src="${dataUrl}"></p></section>`,
+    plainText: "正文",
+    images: [{ number: 1, label: "图", source: dataUrl, kind: "embedded", dataUrl }],
+    coverBytes: new Uint8Array([1]).buffer,
+    coverMime: "image/png",
+    client: fake,
+  });
+  assert.equal(fake.calls.body.length, 1);
+  assert.equal(prepared.uploadedImages, 1);
+  assert.match(prepared.article.content, /mmbiz\.qpic\.cn/);
+});

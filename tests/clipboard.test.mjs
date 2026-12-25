@@ -86,3 +86,19 @@ test("jpeg falls back to PNG when the browser clipboard only accepts PNG", async
     assert.equal(written[0].data["image/png"].size, 4);
   } finally { host.restore(); }
 });
+
+test("copyImageToClipboard prefers ownerWindow.createEl when available", async () => {
+  const written = [];
+  const host = pngTranscodeHost(written);
+  let ownerCanvasCalls = 0;
+  const globalCreateEl = globalThis.createEl;
+  globalThis.createEl = () => { throw new Error("should use ownerWindow.createEl"); };
+  host.owner.createEl = (tag) => { ownerCanvasCalls += 1; return globalCreateEl(tag); };
+  try {
+    await copyImageToClipboard("data:image/webp;base64,AAEC", host.owner);
+    assert.equal(ownerCanvasCalls, 1);
+    assert.equal(written.length, 1);
+  } finally {
+    host.restore();
+  }
+});

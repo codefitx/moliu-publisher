@@ -186,7 +186,7 @@ export function stripTitleWithMap(content: string): { body: string; lineMap: num
   const entries = stripped.split("\n").map((text, index) => ({ text, line: fmLines + index + 1 }));
   if (title) entries.splice(title.map[0], title.map[1] - title.map[0]);
   while (entries.length && !entries[0].text.trim()) entries.shift();
-  const body = entries.map((entry) => entry.text).join("\n").trimStart();
+  const body = entries.map((entry) => entry.text).join("\n");
   return { body, lineMap: entries.map((entry) => entry.line) };
 }
 
@@ -343,8 +343,13 @@ function renderArticleElement(markdownSource: string, styles: Record<string, str
   const clip = (block: Element | null, side: "top" | "bottom") => {
     if (!block) return;
     block.setAttribute("style", withoutMargin(block.getAttribute("style") || "", side));
-    const image = block.firstElementChild;
-    if (image?.tagName === "IMG") image.setAttribute("style", withoutMargin(image.getAttribute("style") || "", side));
+    const image = side === "top" ? block.firstElementChild : block.lastElementChild;
+    if (image?.tagName === "IMG") {
+      const sibling = side === "top" ? image.previousSibling : image.nextSibling;
+      if (!sibling || (sibling.nodeType === 3 && !sibling.textContent?.trim())) {
+        image.setAttribute("style", withoutMargin(image.getAttribute("style") || "", side));
+      }
+    }
   };
   clip(article.firstElementChild, "top");
   clip(article.lastElementChild, "bottom");

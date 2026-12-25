@@ -447,8 +447,13 @@ function unclosedCommentLine(markdown: string, ranges: SourceRange[]): number | 
     const line = lines[index];
     const start = /^ {0,3}/.exec(line)![0].length;
     if (open === undefined) {
-      if (line.startsWith("<!--", start) && !isWithinRanges(offset + start, ranges)) open = index + 1;
-    } else if (line.includes("-->")) open = undefined;
+      if (line.startsWith("<!--", start) && !isWithinRanges(offset + start, ranges)) {
+        open = index + 1;
+        if (line.includes("-->", start + 2)) open = undefined;
+      }
+    } else if (line.includes("-->")) {
+      open = undefined;
+    }
     offset += line.length + 1;
   }
   return open;

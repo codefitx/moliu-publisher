@@ -526,3 +526,22 @@ test('toSourceLine prefers sourceLineMap and falls back to sourceLineOffset', ()
   v.sourceLineMap = [];
   assert.equal(v.toSourceLine(3), 5);
 });
+
+test('setPreviewMode skips saving layout when persist is false and skips re-rendering HTML', async () => {
+  globalThis.__moliuPrepare = async (_app, _settings, { file }) => prepared(file);
+  const v = view();
+  let saveCalls = 0;
+  v.app.workspace.requestSaveLayout = () => { saveCalls += 1; };
+  v.setArticleFile(A);
+  await v.refresh();
+  const beforeHtml = v.article.html;
+  v.article.html = 'sentinel-html';
+  v.setPreviewMode('iphone', false);
+  assert.equal(saveCalls, 0);
+  assert.equal(v.surface.frame.srcdoc, 'sentinel-html');
+  assert.equal(v.article.html, 'sentinel-html');
+  v.setPreviewMode('android');
+  assert.equal(saveCalls, 1);
+  assert.equal(v.surface.frame.srcdoc, 'sentinel-html');
+  assert.notEqual(beforeHtml, '');
+});

@@ -75,7 +75,7 @@ async function rasterizeToPng(bytes: Uint8Array, mime: string, ownerWindow: Wind
   const bitmap = await win.createImageBitmap(new win.Blob([new Uint8Array(bytes).buffer], { type: mime }));
   try {
     if (!bitmap.width || !bitmap.height) throw new Error("图片尺寸无效。");
-    const canvas = createEl("canvas");
+    const canvas = (ownerWindow as Window & { createEl?: typeof createEl }).createEl?.("canvas") ?? createEl("canvas");
     canvas.width = bitmap.width;
     canvas.height = bitmap.height;
     const context = canvas.getContext("2d");

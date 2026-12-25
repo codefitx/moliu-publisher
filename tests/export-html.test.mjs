@@ -285,6 +285,16 @@ test('PNG width hints are intrinsic pixels, and repeated normalization adds no n
   assert.equal(parse(html).querySelector('span[leaf] span[leaf]'), null);
 });
 
+test('trailing images in a last paragraph drop their bottom margin', () => {
+  const first = parse(renderDocument(`文字\n![](${pixel})`, '标题', '账号', '', '', '', undefined, bare));
+  const lastImg = [...first.querySelectorAll('img')].at(-1);
+  assert.equal(lastImg.style.marginBottom, '0px');
+
+  const second = parse(renderDocument(`![](${pixel})\n![](${pixel})`, '标题', '账号', '', '', '', undefined, bare));
+  const imgs = second.querySelectorAll('img');
+  assert.equal(imgs[1].style.marginBottom, '0px');
+});
+
 const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 const bare = { showTitle: false, footerEnabled: false, footerText: '', legacyDecorations: false };
 const blocks = { blockquote: '> 难度：零基础友好', h2: '## 小节', hr: '---', section: '```python\nprint(1)\n```',

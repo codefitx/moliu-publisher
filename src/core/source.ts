@@ -3,7 +3,7 @@ export interface SourceRange {
   end: number;
 }
 
-const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
+const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const FRONTMATTER = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/;
 
 /**
@@ -39,7 +39,7 @@ export function findProtectedRanges(content: string): SourceRange[] {
     }
 
     const opening = FENCE_OPEN.exec(line);
-    if (opening) {
+    if (opening && (opening[1][0] !== "`" || !opening[2].includes("`"))) {
       fence = { char: opening[1][0], length: opening[1].length, start: lineStart };
       indentedCode = false;
       previousBlank = false;

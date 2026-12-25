@@ -98,7 +98,7 @@ export async function prepareDraft(source: DraftSource): Promise<DraftPrepared> 
   const document = new DOMParser().parseFromString(source.html, "text/html");
   const images = Array.from(document.querySelectorAll("img"));
   const sources = images.map((image) => image.getAttribute("src") || "");
-  const dataSources = sources.filter((src) => src.startsWith("data:image/"));
+  const dataSources = sources.filter((src) => /^data:image\//i.test(src));
   const remoteSources = sources.filter((src) => /^(?:https?:)?\/\//i.test(src) && hostname(src) !== "mmbiz.qpic.cn").map((src) => src.startsWith("//") ? `https:${src}` : src);
   const uploadTotal = new Set([...dataSources, ...remoteSources]).size;
   const uploaded = new Map<string, string>();
@@ -106,7 +106,7 @@ export async function prepareDraft(source: DraftSource): Promise<DraftPrepared> 
   for (const image of images) {
     const src = image.getAttribute("src") || "";
     if (!src) throw new Error("正文中有空图片地址，请先在图片面板处理。");
-    if (src.startsWith("data:image/")) {
+    if (/^data:image\//i.test(src)) {
       let url = uploaded.get(src);
       if (!url) {
         source.onProgress?.(`正在处理并上传正文图片 ${uploadedCount + 1}/${uploadTotal}`);

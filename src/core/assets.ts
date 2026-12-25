@@ -184,6 +184,11 @@ async function renderMermaids(app: App, file: TFile, content: string): Promise<{
   return { content: markdown + content.slice(cursor), assets, mermaidData };
 }
 
+function decodeLinkPath(source: string): string {
+  const raw = source.split(/[?#]/)[0];
+  try { return decodeURIComponent(raw); } catch { return raw; }
+}
+
 export async function prepareAssets(app: App, file: TFile, content: string): Promise<{ content: string; assets: string[]; images: ArticleImage[]; imageSources: Record<string, string> }> {
   const rendered = await renderMermaids(app, file, content);
   const images: ArticleImage[] = [];
@@ -199,8 +204,7 @@ export async function prepareAssets(app: App, file: TFile, content: string): Pro
     }
     const kind = imageLocation(ref.source);
     if (ref.wiki && kind === "local" && !/\.(?:png|jpe?g|gif|webp|svg|avif|bmp|tiff?)(?:#.*)?$/i.test(ref.source)) {
-      let link = ref.source;
-      try { link = decodeURIComponent(link.split(/[?#]/)[0]); } catch { /* Keep an unresolved non-image embed unchanged. */ }
+      const link = decodeLinkPath(ref.source);
       const target = app.metadataCache.getFirstLinkpathDest(link, file.path);
       if (!target || !imageKind(target.path)) continue;
     }
@@ -210,7 +214,7 @@ export async function prepareAssets(app: App, file: TFile, content: string): Pro
     else {
       try {
         if (kind === "local") {
-          const link = decodeURIComponent(ref.source.split(/[?#]/)[0]);
+          const link = decodeLinkPath(ref.source);
           const target = app.metadataCache.getFirstLinkpathDest(link, file.path);
           if (!target) throw new Error("找不到本地图片，请检查路径或补传原图。");
           image.source = target.path;

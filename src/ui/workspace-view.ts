@@ -95,6 +95,7 @@ export class EditorialWorkspaceView extends ItemView {
   private sourceLineOffset = 0;
   private savedVersion = 0;
   private observer: ResizeObserver | null = null;
+  private lastInertBlocked: boolean | null = null;
   private undo: ArticleDraft | null = null;
   private undoButton: HTMLButtonElement | null = null;
 
@@ -130,7 +131,7 @@ export class EditorialWorkspaceView extends ItemView {
       }
       this.setArticleFile(file);
     }
-    this.setPreviewMode(saved.previewMode === "iphone" || saved.previewMode === "android" ? saved.previewMode : "web");
+    this.setPreviewMode(saved.previewMode === "iphone" || saved.previewMode === "android" ? saved.previewMode : "web", false);
     await super.setState(state, result);
     if (path && !file) this.message("找不到这篇笔记。笔记可能已移动或删除，请选择其他笔记。", true);
     else await this.refresh();
@@ -219,8 +220,10 @@ export class EditorialWorkspaceView extends ItemView {
     this.metadataCopyButton(copyActions, "title");
     this.copyButton = this.button(copyActions, "复制正文", () => void this.copyArticle(), "ml-primary");
     this.draftButton = this.button(copyActions, "存草稿", () => void this.sendDraft(), "ml-draft-button");
-    this.observer = new ResizeObserver(() => this.updatePanelInert()); this.observer.observe(shell);
-    this.syncFields(); this.setPreviewMode(this.previewMode); this.updateActions();
+    this.lastInertBlocked = null;
+    const Observer = (shell.win as (Window & { ResizeObserver?: typeof ResizeObserver }) | undefined)?.ResizeObserver ?? ResizeObserver;
+    const observer = this.observer = new Observer(() => this.updatePanelInert()); observer.observe(shell);
+    this.syncFields(); this.setPreviewMode(this.previewMode, false); this.updateActions();
     this.watchSource();
     if (this.articleFile) await this.refresh();
   }
@@ -378,6 +381,8 @@ export class EditorialWorkspaceView extends ItemView {
   }
   private updatePanelInert(): void {
     const blocked = Boolean(this.panelMode && (this.shell?.clientWidth ?? 0) < 900);
+    if (blocked === this.lastInertBlocked) return;
+    this.lastInertBlocked = blocked;
     this.shell?.querySelectorAll<HTMLElement>(".ml-header,.ml-toolbar,.ml-preview-surface").forEach(el => { el.inert = blocked; });
     this.updateActions();
   }
@@ -431,11 +436,12 @@ export class EditorialWorkspaceView extends ItemView {
     this.cancelScheduledRender(); this.renderTimer = this.contentEl.win.setTimeout(() => { this.renderTimer = null; this.renderCurrentArticle(); }, 150);
   }
   private cancelScheduledRender(): void { if (this.renderTimer !== null) this.contentEl.win.clearTimeout(this.renderTimer); this.renderTimer = null; }
-  private setPreviewMode(mode: PreviewMode): void {
+  private setPreviewMode(mode: PreviewMode, persist = true): void {
     this.previewMode = mode; this.surface?.setMode(mode);
     this.shell?.querySelectorAll<HTMLElement>(".ml-segments [data-mode]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.mode === mode)));
     if (this.deviceSelect) this.deviceSelect.value = mode;
-    this.app.workspace.requestSaveLayout(); this.renderCurrentArticle();
+    if (persist) this.app.workspace.requestSaveLayout();
+    if (this.article) this.surface?.render(this.article.html, getPublisherTheme(this.draft.theme).styles.body, this.draft);
   }
   private renderCurrentArticle(): void {
     if (!this.article) return;
@@ -461,7 +467,7 @@ export class EditorialWorkspaceView extends ItemView {
       });
       const stripped = stripTitleWithMap(content);
       const sourceBody = stripped.body;
-      const article = await prepareArticle(this.app, this.plugin.settings, { file, content });
+      const article = await prepareArticle(this.app, this.plugin.settings, { file, content }, { render: false });
       if (this.closed || version !== this.refreshVersion) return;
       this.sourceImageLinks.push(...article.images.filter(image => image.kind === "local").map(image => image.source));
       this.sourceBody = sourceBody;

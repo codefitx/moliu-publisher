@@ -13,3 +13,8 @@ test("toolbar dropdowns size to their content at every breakpoint", () => {
     if (width) assert.equal(width[1], "auto", `fixed width: ${rule}`);
   }
 });
+
+test("narrow sidebar lets the draft button span its own full row", () => {
+  assert.match(css, /\.ml-copy-actions\s*>\s*button:not\(\.ml-primary\):not\(\.ml-draft-button\)/);
+  assert.match(css, /\.ml-copy-actions\s*>\s*\.ml-draft-button\s*\{[^}]*width:\s*100%/);
+});

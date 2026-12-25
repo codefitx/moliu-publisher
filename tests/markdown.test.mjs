@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { extractTitle, stripTitle } from "../src/core/markdown.ts";
+import { extractTitle, stripTitle, stripTitleWithMap } from "../src/core/markdown.ts";
 
 test("extractTitle reads the first level-one heading after frontmatter", () => {
   const content = "---\ntype: article\n---\n# 真正的标题\n\n正文";
@@ -50,4 +50,11 @@ test("a quoted heading is not treated as the document title", () => {
   const content = "> # 引用标题\n\n正文";
   assert.equal(extractTitle(content, "文件名"), "文件名");
   assert.equal(stripTitle(content), content);
+});
+
+test("stripTitleWithMap preserves leading indentation on the first body line", () => {
+  const content = "# 标题\n\n    const x = 1;\n";
+  const stripped = stripTitleWithMap(content);
+  assert.equal(stripped.body, "    const x = 1;\n");
+  assert.deepEqual(stripped.lineMap, [3, 4]);
 });

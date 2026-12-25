@@ -306,3 +306,14 @@ test('cached Mermaid PNGs are read once and referenced via lightweight placehold
     else globalThis.DOMParser = previousParser;
   }
 });
+
+test('local image filenames with literal percent signs do not throw URI malformed', async () => {
+  const localApp = app();
+  const percentFile = { path: 'assets/100%af.png' };
+  localApp.metadataCache.getFirstLinkpathDest = link => link === '100%af.png' ? percentFile : links[link] ?? null;
+  const result = await prepareAssets(localApp, note, '![[100%af.png]]');
+  assert.equal(result.images.length, 1);
+  assert.equal(result.images[0].issue, undefined);
+  assert.equal(result.images[0].source, 'assets/100%af.png');
+  assert.equal(result.images[0].dataUrl, 'data:image/png;base64,AQID');
+});

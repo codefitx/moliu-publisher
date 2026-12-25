@@ -127,7 +127,6 @@ async function checkDark(html: string, bodyStyle: string): Promise<PreflightIssu
     // The official algorithm emits a scoped stylesheet. Keep it only for the
     // measurement, then remove it so Obsidian's own theme is untouched.
     api.run(nodes, options, host);
-    await nextFrame();
     const failures = collectContrast(host);
     if (!failures.length && !errors.length) return [];
     const issues: PreflightIssue[] = failures.slice(0, 4).map((failure, index) => ({

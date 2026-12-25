@@ -75,6 +75,10 @@ export async function executeDraftSave(options: DraftSaveOptions): Promise<void>
       fetchRemoteImage: (url) => fetchRemoteImage(url, (request) => requestUrl(request)),
       onProgress: progress,
     });
+    if (!prepared.coverReused && prepared.coverHash && prepared.coverMediaId) {
+      plugin.cacheWechatCoverMedia(appId, prepared.coverHash, prepared.coverMediaId);
+      await plugin.persist().catch(() => undefined);
+    }
     progress("正在写入草稿箱…");
     const saved = await savePreparedDraft({
       client,

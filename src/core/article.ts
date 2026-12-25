@@ -6,18 +6,20 @@ import { getPublisherTheme } from "../themes";
 
 // Keep only the active view's result. A path/content cache misses attachment edits
 // and retains large base64 images for every historical revision.
-export async function prepareArticle(app: App, settings: PublisherSettings, { file, content }: ArticleInput): Promise<PreparedArticle> {
+export async function prepareArticle(app: App, settings: PublisherSettings, { file, content }: ArticleInput, options: { render?: boolean } = {}): Promise<PreparedArticle> {
   const title = extractTitle(content, file.basename);
   const hasSourceTitle = hasTitleHeading(content);
   const prepared = await prepareAssets(app, file, stripTitle(content));
   const body = prepared.content;
-  const html = renderDocument(body, title, settings.accountName, settings.authorName, settings.defaultLabel, "", getPublisherTheme(settings.theme).styles, { ...settings, legacyDecorations: false, sourceHasTitle: hasSourceTitle }, prepared.imageSources);
+  const html = options.render === false
+    ? ""
+    : renderDocument(body, title, settings.accountName, settings.authorName, settings.defaultLabel, "", getPublisherTheme(settings.theme).styles, { ...settings, legacyDecorations: false, sourceHasTitle: hasSourceTitle }, prepared.imageSources);
   return {
     title,
     hasSourceTitle,
     markdown: body,
     html,
-    plainText: plainTextFromHtml(html),
+    plainText: html ? plainTextFromHtml(html) : "",
     assets: prepared.assets,
     images: prepared.images,
     imageSources: prepared.imageSources,

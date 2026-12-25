@@ -71,6 +71,13 @@ test("HTML comments outside code are reported as removed info, not inside code f
   assert.equal(summarize(report).status, "pass");
 });
 
+test("a single-line closed HTML comment without any later --> is not flagged as unclosed", () => {
+  const report = runPreflight({ ...base, markdown: "<!-- 单行注释 -->\n\n正文段落。" });
+  assert.ok(!ids(report).includes("syntax:html-comment-unclosed"));
+  assert.ok(ids(report).includes("syntax:html-comment"));
+  assert.equal(summarize(report).status, "pass");
+});
+
 test("an unclosed HTML comment is an error that points at the line where it starts", () => {
   // CommonMark extends such a comment to the end of the note, so every later
   // paragraph would silently disappear from the preview, clipboard and draft.

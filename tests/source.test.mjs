@@ -60,3 +60,10 @@ test("inline images and wikilink embeds are not treated as references", () => {
   const content = "[shot]: assets/shot.png\n![图](assets/shot.png)\n![[shot.png]]\n";
   assert.equal(expandLocalReferenceImages(content), content);
 });
+
+test("a line starting with inline triple-backtick code does not open a fence", () => {
+  const content = "```code``` 在行首\n\n[[双链]]\n\n[外链](https://example.com)";
+  const ranges = findProtectedRanges(content);
+  assert.equal(isWithinRanges(content.indexOf("[[双链]]"), ranges), false);
+  assert.equal(isWithinRanges(content.indexOf("https://example.com"), ranges), false);
+});
