@@ -550,14 +550,23 @@ test('deleting the active note clears preview without error, and deleting cover 
   globalThis.__moliuPrepare = async (_app, _settings, { file }) => prepared(file);
   const v = view();
   feedback(v);
+  v.generateButton = v.contentEl.ownerDocument?.createElement?.('button') ?? { textContent: '', disabled: false, setText(text) { this.textContent = text; } };
   v.setArticleFile(A);
   await v.refresh();
   v.draft.coverPath = cover.path;
+  v.updateActions();
+  assert.equal(v.generateButton.textContent, '重新生成封面');
   v.handleDelete(cover.path);
   assert.equal(v.draft.coverPath, null);
+  assert.equal(v.generateButton.textContent, '生成封面');
   assert.equal(v.articleFile, A);
 
+  v.loading = true;
+  v.updateActions();
+  assert.equal(v.previewStatusEl.hidden, false);
   v.handleDelete(A.path);
+  assert.equal(v.loading, false);
+  assert.equal(v.previewStatusEl.hidden, true);
   assert.equal(v.articleFile, null);
   assert.equal(v.article, null);
   assert.equal(v.surface.frame.srcdoc, '');

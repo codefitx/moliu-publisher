@@ -85,7 +85,14 @@ export async function executeDraftSave(options: DraftSaveOptions): Promise<void>
       mediaId: draftMediaIdForAccount(draft, appId),
       createNew,
       prepared,
-      refreshCover: () => uploadDraftCover({ coverBytes, coverMime, client, onProgress: progress }),
+      refreshCover: async () => {
+        const refreshed = await uploadDraftCover({ coverBytes, coverMime, client, onProgress: progress });
+        if (refreshed.hash && refreshed.mediaId) {
+          plugin.cacheWechatCoverMedia(appId, refreshed.hash, refreshed.mediaId);
+          await plugin.persist().catch(() => undefined);
+        }
+        return refreshed;
+      },
       onProgress: progress,
     });
     const { mediaId, created } = saved;

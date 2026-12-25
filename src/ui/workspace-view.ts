@@ -120,11 +120,13 @@ export class EditorialWorkspaceView extends ItemView {
       this.draft.coverPath = null;
       this.showCover();
       this.preflightStale = true;
+      this.updateActions();
       this.schedulePreflight();
     }
     if (this.articleFile?.path === path) {
       this.cancelScheduledRender(); this.cancelSourceRefresh(); this.cancelPreflight();
       this.refreshVersion++; this.savedVersion++;
+      this.loading = false;
       this.articleFile = null; this.article = null; this.sourceEditor = null;
       this.sourceImageLinks = []; this.sourceBody = ""; this.sourceLineMap = []; this.sourceLineOffset = 0;
       this.undo = null; this.draft = newDraft(this.plugin.settings);

@@ -2,7 +2,7 @@ if (typeof globalThis.window === "undefined") globalThis.window = globalThis;
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { WechatApiError, WechatClient, validateArticleForDraft } from "../src/core/wechat-api.ts";
+import { estimateDraftHtmlSize, WechatApiError, WechatClient, validateArticleForDraft } from "../src/core/wechat-api.ts";
 
 const response = (value, status = 200) => ({ status, json: value, text: JSON.stringify(value), arrayBuffer: new ArrayBuffer(0), headers: {} });
 function transportWith(responses) {
@@ -246,6 +246,14 @@ test("concurrent 40001 responses refresh the access token only once", async () =
   ]);
   assert.deepEqual(results, ["https://mmbiz.qpic.cn/ok.png", "https://mmbiz.qpic.cn/ok.png"]);
   assert.equal(tokenRequests, 2);
+});
+
+test("estimateDraftHtmlSize replaces img src URLs without rewriting code snippet text", () => {
+  const snippet = `<section><img src="data:image/png;base64,${"A".repeat(2000)}"><p>src='https://example.com/${"x".repeat(120)}'</p></section>`;
+  const expected = `<section><img src="https://mmbiz.qpic.cn/${"x".repeat(58)}"><p>src='https://example.com/${"x".repeat(120)}'</p></section>`;
+  const result = estimateDraftHtmlSize(snippet, 80);
+  assert.equal(result.characters, [...expected].length);
+  assert.equal(result.bytes, new TextEncoder().encode(expected).length);
 });
 
 test("public IP detection accepts real public addresses next to RFC 5737/6890 /24 ranges", async () => {

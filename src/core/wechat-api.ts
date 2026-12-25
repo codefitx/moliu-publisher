@@ -55,7 +55,7 @@ const API = "https://api.weixin.qq.com/cgi-bin";
 /** Estimates post-upload draft HTML size by replacing data/external image URLs with a fixed-length placeholder. */
 export function estimateDraftHtmlSize(html: string, imageUrlLength = 80): { characters: number; bytes: number } {
   const placeholder = `https://mmbiz.qpic.cn/${"x".repeat(Math.max(0, imageUrlLength - 22))}`;
-  const estimated = html.replace(/\bsrc\s*=\s*(["'])([\s\S]*?)\1/gi, (match, quote: string, raw: string) => {
+  const estimated = html.replace(/<img\b[^>]*>/gi, (tag) => tag.replace(/\bsrc\s*=\s*(["'])([\s\S]*?)\1/gi, (match, quote: string, raw: string) => {
     const src = raw.trim();
     if (/^data:image\//i.test(src)) return `src=${quote}${placeholder}${quote}`;
     if (/^(?:https?:)?\/\//i.test(src)) {
@@ -67,7 +67,7 @@ export function estimateDraftHtmlSize(html: string, imageUrlLength = 80): { char
       }
     }
     return match;
-  });
+  }));
   return {
     characters: [...estimated].length,
     bytes: new TextEncoder().encode(estimated).length,
