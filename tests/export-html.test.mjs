@@ -282,6 +282,10 @@ test('PNG width hints are intrinsic pixels, and repeated normalization adds no n
   assert.equal(parse(html).querySelector('img').getAttribute('width'), null);
   assert.equal(finalizeWechatHtml(html), html);
   assert.equal(parse(html).querySelector('span[leaf] span[leaf]'), null);
+
+  const upperImage = 'DATA:image/png;base64,' + readFileSync(new URL('./fixtures/transparent-diagram.png', import.meta.url)).toString('base64');
+  const upperHtml = renderDocument(`![透明图](${upperImage})`, '标题', '账号', '', '', '', undefined, bare);
+  assert.equal(parse(upperHtml).querySelector('img').getAttribute('data-w'), '240');
 });
 
 test('trailing images in a last paragraph drop their bottom margin', () => {

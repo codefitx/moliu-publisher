@@ -37,3 +37,10 @@ test("a line starting with inline triple-backtick code does not open a fence", (
   assert.equal(isWithinRanges(content.indexOf("[[双链]]"), ranges), false);
   assert.equal(isWithinRanges(content.indexOf("https://example.com"), ranges), false);
 });
+
+test("empty YAML frontmatter protects only lines 1-2 and not following body text", () => {
+  const content = "---\n---\n\n第一段\n\n---\n\n第二段";
+  const ranges = findProtectedRanges(content);
+  assert.equal(isWithinRanges(0, ranges), true);
+  assert.equal(isWithinRanges(content.indexOf("第一段"), ranges), false);
+});

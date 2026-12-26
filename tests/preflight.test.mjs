@@ -278,3 +278,49 @@ test("table long-token check ignores Chinese headers and detects long ASCII toke
   assert.ok(longIssue);
   assert.equal(longIssue.line, 3);
 });
+
+test("preflightHash changes when source markdown changes with identical rendered HTML", () => {
+  const unclosed = { ...base, markdown: "正文。\n\n<!-- TODO" };
+  const closed = { ...base, markdown: "正文。\n\n<!-- TODO -->" };
+  assert.notEqual(preflightHash(unclosed), preflightHash(closed));
+});
+
+test("checkLinks skips angle-bracket images, image-only reference defs and HTML comments, while flagging used ref links", () => {
+  const ignoredOnly = [
+    "![图](<https://cdn.example.com/a.png>)",
+    "",
+    "<!-- 内部参考 https://internal.example.com/note -->",
+    "",
+    "![架构][arch]",
+    "",
+    "[arch]: https://cdn.example.com/arch.png",
+  ].join("\n");
+  assert.ok(!ids(runPreflight({ ...base, markdown: ignoredOnly })).includes("links:external"));
+
+  const withRefLink = [
+    "详见 [文档][ref]。",
+    "",
+    "[ref]: https://example.com/doc",
+  ].join("\n");
+  const report = runPreflight({ ...base, markdown: withRefLink });
+  const external = report.issues.find((item) => item.id === "links:external");
+  assert.ok(external);
+  assert.match(external.title, /1 个/);
+  assert.equal(external.line, 3);
+});
+
+test("empty frontmatter does not hide tables before the first horizontal rule", () => {
+  const markdown = [
+    "---",
+    "---",
+    "",
+    "| a | b | c | d | e |",
+    "| --- | --- | --- | --- | --- |",
+    "| 1 | 2 | 3 | 4 | 5 |",
+    "",
+    "---",
+    "",
+    "尾段。",
+  ].join("\n");
+  assert.ok(ids(runPreflight({ ...base, markdown })).includes("table:wide:4"));
+});

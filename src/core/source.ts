@@ -4,7 +4,11 @@ export interface SourceRange {
 }
 
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const FRONTMATTER = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/;
+const FRONTMATTER = /^\uFEFF?---[ \t]*\r?\n(?:[\s\S]*?\r?\n)??---[ \t]*(?:\r?\n|$)/;
+
+export function matchFrontmatter(content: string): RegExpExecArray | null {
+  return FRONTMATTER.exec(content);
+}
 
 /**
  * Ranges that must never be touched by text substitution: frontmatter,
@@ -13,7 +17,7 @@ const FRONTMATTER = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/;
  */
 export function findProtectedRanges(content: string): SourceRange[] {
   const ranges: SourceRange[] = [];
-  const frontmatter = FRONTMATTER.exec(content);
+  const frontmatter = matchFrontmatter(content);
   const bodyStart = frontmatter ? frontmatter[0].length : 0;
   if (frontmatter) ranges.push({ start: 0, end: bodyStart });
 

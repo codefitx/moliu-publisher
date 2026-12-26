@@ -616,3 +616,37 @@ test('sendDraft refreshes when article is null and rejects oversized HTML before
   assert.equal(globalThis.__moliuModalOpens, 0);
   assert.ok(globalThis.__moliuWorkspaceNotices.some((msg) => /2 万字符/.test(msg)), `expected size notice, got: ${globalThis.__moliuWorkspaceNotices.join('; ')}`);
 });
+
+test('sendDraft proceeds during debounce loading and blocks re-entry while preparing', async () => {
+  globalThis.__moliuWorkspaceNotices = [];
+  globalThis.__moliuModalOpens = 0;
+  let calls = 0;
+  const gate = deferred();
+  globalThis.__moliuPrepare = async (_app, _settings, { file }) => {
+    calls += 1;
+    await gate.promise;
+    return prepared(file);
+  };
+  const p = plugin();
+  p.settings.wechatAppId = 'wx-test';
+  p.getWechatSecret = () => 'secret-value';
+  const v = view(p);
+  const files = new Map([[A.path, A], [cover.path, cover]]);
+  v.app.vault.getFileByPath = (path) => files.get(path) ?? null;
+  v.setArticleFile(A);
+  v.draft.coverPath = cover.path;
+  // Trigger editor-change so v.loading is true with a pending 300ms debounce timer.
+  v.app.workspace.trigger('editor-change', { getValue: () => 'fresh draft' }, { file: A });
+  assert.equal(v.loading, true);
+  assert.equal(pendingTimers(v), 1);
+
+  const first = v.sendDraft();
+  const second = v.sendDraft();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls, 1, 're-entrant sendDraft should be ignored while preparing');
+  assert.equal(pendingTimers(v), 0, 'sendDraft should cancel pending debounce refresh');
+  gate.resolve();
+  await Promise.all([first, second]);
+  assert.equal(globalThis.__moliuModalOpens, 1);
+  assert.equal(v.preparingDraft, false);
+});

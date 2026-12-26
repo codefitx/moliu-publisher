@@ -67,7 +67,7 @@ export function finalizeWechatHtml(html: string, imageMatte = "#efede7"): string
 }
 
 function embeddedPngWidth(source: string): number | null {
-  if (!source.startsWith("data:image/png;base64,")) return null;
+  if (!/^data:image\/png;base64,/i.test(source)) return null;
   try {
     const header = atob(source.slice(22, 66));
     if (

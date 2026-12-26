@@ -34,6 +34,7 @@ export class PreviewSurface {
   private oneToOne = false;
   private layout: PreviewLayout = "reading";
   private renderVersion = 0;
+  private pendingScroll: number | null = null;
   constructor(parent: HTMLElement, onExpand?: () => void, onLayoutChange?: (layout: PreviewLayout) => void) {
     this.el = parent.createDiv({ cls: "ml-preview-surface", attr: { "data-mode": "web" } });
     const bar = this.el.createDiv({ cls: "ml-device-caption" });
@@ -106,12 +107,20 @@ export class PreviewSurface {
     this.device.setCssProps({ width: `${frame[0]}px`, height: `${frame[1]}px`, transform });
     this.caption.setText(`${d.name} · ${this.layout === "reading" ? `${d.screenWidth}px 宽` : `${d.screenWidth} × ${d.screenHeight}`} · ${Math.round(scale * 100)}%`);
   }
+  clear(): void {
+    this.renderVersion++;
+    this.pendingScroll = null;
+    this.frame.srcdoc = "";
+  }
   render(html: string, bodyStyle: string, metadata: ReadingMetadata, preserveScroll = true): void {
     this.navTitle.setText(metadata.account || "文章");
-    const scrollTop = preserveScroll ? this.frame.contentWindow?.scrollY ?? 0 : 0;
+    const scrollTop = preserveScroll ? (this.pendingScroll ?? this.frame.contentWindow?.scrollY ?? 0) : 0;
+    this.pendingScroll = scrollTop;
     const version = ++this.renderVersion;
     this.frame.addEventListener("load", () => {
-      if (version === this.renderVersion) this.frame.contentWindow?.scrollTo(0, scrollTop);
+      if (version !== this.renderVersion) return;
+      this.pendingScroll = null;
+      this.frame.contentWindow?.scrollTo(0, scrollTop);
     }, { once: true });
     // This sandbox never runs scripts; body HTML is escaped/parsed by our Markdown renderer.
     const androidFont = this.mode === "android" ? `@font-face{font-family:MoliuRoboto;src:url('${roboto}') format('woff2');font-weight:100 900}body,body>section{font-family:MoliuRoboto,'Noto Sans SC','PingFang SC',sans-serif!important}` : "";
@@ -123,6 +132,6 @@ export class PreviewSurface {
       (this.el.win as Window | undefined)?.cancelAnimationFrame?.(this.resizeFrame);
       this.resizeFrame = null;
     }
-    this.observer.disconnect(); this.renderVersion++;
+    this.observer.disconnect(); this.renderVersion++; this.pendingScroll = null;
   }
 }

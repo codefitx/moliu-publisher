@@ -65,3 +65,18 @@ test("imageReferences trims spaces around wiki image path and caption", () => {
     { source: "photo.png", label: "架构图", wiki: true },
   ]);
 });
+
+test("empty YAML frontmatter closes at line 2 instead of swallowing body up to next hr", () => {
+  const lf = "---\n---\n\n# 真正标题\n\n第一段正文。\n\n---\n\n第二段正文。\n";
+  assert.equal(extractTitle(lf, "文件名"), "真正标题");
+  const body = stripTitle(lf);
+  assert.match(body, /第一段正文。/);
+  assert.match(body, /第二段正文。/);
+  const mapped = stripTitleWithMap(lf);
+  assert.equal(mapped.body.split("\n")[0], "第一段正文。");
+  assert.equal(mapped.lineMap[0], 6);
+
+  const crlf = "---\r\n---\r\n\r\n# CRLF标题\r\n\r\n第一段。\r\n\r\n---\r\n\r\n第二段。\r\n";
+  assert.equal(extractTitle(crlf, "文件名"), "CRLF标题");
+  assert.match(stripTitle(crlf), /第一段。/);
+});

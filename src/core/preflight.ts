@@ -1,6 +1,6 @@
 import type { ArticleImage } from "../types";
 import { contentHash } from "./cover";
-import { findProtectedRanges, isWithinRanges, type SourceRange } from "./source";
+import { findProtectedRanges, isWithinRanges, matchFrontmatter, type SourceRange } from "./source";
 import { estimateDraftHtmlSize } from "./wechat-api";
 
 export type PreflightSeverity = "error" | "warn" | "info";
@@ -76,6 +76,7 @@ export function preflightHash(input: PreflightInput): string {
     input.author,
     input.hasCover ? "cover" : "",
     input.coverReady ? "ready" : "",
+    input.markdown,
     input.html,
     input.images.map((image) => `${image.number}:${image.kind}:${image.issue ?? ""}`).join("|"),
   ].join("\u0000"));
@@ -259,7 +260,7 @@ function checkSyntax(markdown: string, issues: PreflightIssue[]): void {
 
 function checkCodeAndTables(markdown: string, issues: PreflightIssue[]): void {
   const lines = markdown.split("\n");
-  const frontmatterMatch = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(markdown);
+  const frontmatterMatch = matchFrontmatter(markdown);
   const frontmatterLines = frontmatterMatch ? frontmatterMatch[0].split("\n").length - (frontmatterMatch[0].endsWith("\n") ? 1 : 0) : 0;
   let fence: { char: string; length: number; start: number; mermaid: boolean } | null = null;
   let longLines: number[] = [];
@@ -315,20 +316,57 @@ function checkCodeAndTables(markdown: string, issues: PreflightIssue[]): void {
 }
 
 function checkLinks(markdown: string, issues: PreflightIssue[]): void {
-  const ranges = findProtectedRanges(markdown);
+  const protectedRanges = findProtectedRanges(markdown);
+  const commentRanges: SourceRange[] = [];
+  for (const match of markdown.matchAll(/<!--[\s\S]*?-->/g)) {
+    if (match.index === undefined || isWithinRanges(match.index, protectedRanges)) continue;
+    commentRanges.push({ start: match.index, end: match.index + match[0].length });
+  }
+  const inIgnored = (index: number) =>
+    isWithinRanges(index, protectedRanges) || isWithinRanges(index, commentRanges);
+
+  const normalizeLabel = (label: string) => label.trim().replace(/\s+/g, " ").toLowerCase();
+  const refDefs: { label: string; url: string; line: number }[] = [];
+  const refDefRanges: SourceRange[] = [];
+  for (const match of markdown.matchAll(/^ {0,3}\[([^\]]+)\]:[ \t]*(?:<(https?:\/\/[^>\s]+)>|(https?:\/\/\S+))/gim)) {
+    if (match.index === undefined || inIgnored(match.index)) continue;
+    refDefRanges.push({ start: match.index, end: match.index + match[0].length });
+    refDefs.push({
+      label: normalizeLabel(match[1]),
+      url: match[2] ?? match[3],
+      line: lineNumber(markdown, match.index),
+    });
+  }
+
   const urls = new Map<string, number>();
   const add = (url: string, line: number) => {
     const clean = url.trim().replace(/[.,;:!?]+$/, "");
     if (!urls.has(clean)) urls.set(clean, line);
   };
-  for (const match of markdown.matchAll(/(?<!!)\[[^\]]*\]\((https?:\/\/[^)\s]+)\)/g)) {
-    if (match.index !== undefined && !isWithinRanges(match.index, ranges)) add(match[1], lineNumber(markdown, match.index));
+
+  if (refDefs.length) {
+    const usedLinkLabels = new Set<string>();
+    for (const match of markdown.matchAll(/(?<!!)\[([^\]]*)\]\[([^\]]*)\]/g)) {
+      if (match.index === undefined || inIgnored(match.index) || isWithinRanges(match.index, refDefRanges)) continue;
+      usedLinkLabels.add(normalizeLabel(match[2] || match[1]));
+    }
+    for (const match of markdown.matchAll(/(?<![!\]])\[([^\]]+)\](?![([])/g)) {
+      if (match.index === undefined || inIgnored(match.index) || isWithinRanges(match.index, refDefRanges)) continue;
+      usedLinkLabels.add(normalizeLabel(match[1]));
+    }
+    for (const def of refDefs) {
+      if (usedLinkLabels.has(def.label)) add(def.url, def.line);
+    }
   }
-  for (const match of markdown.matchAll(/<(https?:\/\/[^>\s]+)>/g)) {
-    if (match.index !== undefined && !isWithinRanges(match.index, ranges)) add(match[1], lineNumber(markdown, match.index));
+
+  for (const match of markdown.matchAll(/(?<!!)\[[^\]]*\]\((?:<(https?:\/\/[^>\s]+)>|(https?:\/\/[^)\s]+))\)/gi)) {
+    if (match.index !== undefined && !inIgnored(match.index)) add(match[1] ?? match[2], lineNumber(markdown, match.index));
   }
-  for (const match of markdown.matchAll(/(?<![\](<])https?:\/\/[^\s)>\]]+/g)) {
-    if (match.index !== undefined && !isWithinRanges(match.index, ranges)) add(match[0], lineNumber(markdown, match.index));
+  for (const match of markdown.matchAll(/(?<!\]\()<(https?:\/\/[^>\s]+)>/gi)) {
+    if (match.index !== undefined && !inIgnored(match.index)) add(match[1], lineNumber(markdown, match.index));
+  }
+  for (const match of markdown.matchAll(/(?<![\](<])https?:\/\/[^\s)>\]]+/gi)) {
+    if (match.index !== undefined && !inIgnored(match.index) && !isWithinRanges(match.index, refDefRanges)) add(match[0], lineNumber(markdown, match.index));
   }
   const external = [...urls].filter(([url]) => {
     try {
@@ -348,7 +386,7 @@ function checkLinks(markdown: string, issues: PreflightIssue[]): void {
     }
   }
   for (const match of markdown.matchAll(/(?<!!)\[[^\]]*\]\(\s*javascript:/gi)) {
-    if (match.index !== undefined && !isWithinRanges(match.index, ranges)) {
+    if (match.index !== undefined && !inIgnored(match.index)) {
       push(issues, { id: "links:javascript", group: "structure", severity: "error", title: "正文包含 javascript: 链接", detail: "导出会移除这类链接，请改成普通 URL。", line: lineNumber(markdown, match.index), action: "source" });
       break;
     }

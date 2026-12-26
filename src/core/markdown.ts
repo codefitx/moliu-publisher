@@ -30,6 +30,7 @@ import type { LanguageFn } from "highlight.js";
 import type { ArticleDraft } from "../types";
 import { editorialStyles } from "../themes/editorial";
 import { highlightColor } from "./syntax";
+import { matchFrontmatter } from "./source";
 
 const languages: Record<string, LanguageFn> = {
   bash,
@@ -140,7 +141,8 @@ export function findMermaidBlocks(content: string): MermaidBlock[] {
 }
 
 function stripFrontmatter(content: string): string {
-  return content.replace(/^\uFEFF?---\s*\n[\s\S]*?\n---\s*\n?/, "");
+  const match = matchFrontmatter(content);
+  return match ? content.slice(match[0].length) : content;
 }
 
 /**
@@ -182,7 +184,7 @@ export function hasTitleHeading(content: string): boolean {
 }
 
 export function stripTitleWithMap(content: string): { body: string; lineMap: number[] } {
-  const frontmatter = /^\uFEFF?---\s*\n[\s\S]*?\n---\s*\n?/.exec(content);
+  const frontmatter = matchFrontmatter(content);
   const stripped = frontmatter ? content.slice(frontmatter[0].length) : content;
   const fmLines = frontmatter ? frontmatter[0].split("\n").length - (frontmatter[0].endsWith("\n") ? 1 : 0) : 0;
   const title = findTitle(content);

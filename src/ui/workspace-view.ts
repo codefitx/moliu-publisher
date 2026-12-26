@@ -79,6 +79,7 @@ export class EditorialWorkspaceView extends ItemView {
   private copyButton: HTMLButtonElement | null = null;
   private draftButton: HTMLButtonElement | null = null;
   private drafting = false;
+  private preparingDraft = false;
   private previewMode: PreviewMode = "web";
   private previewLayout: PreviewLayout = "reading";
   private following = true;
@@ -132,7 +133,7 @@ export class EditorialWorkspaceView extends ItemView {
       this.sourceImageLinks = []; this.sourceBody = ""; this.sourceLineMap = []; this.sourceLineOffset = 0;
       this.undo = null; this.draft = newDraft(this.plugin.settings);
       this.resetPreflight(); this.closePanel(false); this.clearPreviewError();
-      if (this.surface) this.surface.frame.srcdoc = "";
+      if (this.surface) { if (typeof this.surface.clear === "function") this.surface.clear(); else this.surface.frame.srcdoc = ""; }
       this.fileNameEl?.setText("选择一篇笔记"); this.fileNameEl?.setAttribute("title", "");
       this.statusEl?.setText(""); this.statusEl?.setAttribute("title", "");
       this.syncFields(); this.updateActions();
@@ -175,7 +176,7 @@ export class EditorialWorkspaceView extends ItemView {
     this.resetPreflight();
     this.closePanel(false); this.syncFields(); this.updateActions();
     this.clearPreviewError();
-    if (this.surface) this.surface.frame.srcdoc = "";
+    if (this.surface) { if (typeof this.surface.clear === "function") this.surface.clear(); else this.surface.frame.srcdoc = ""; }
     this.fileNameEl?.setText(file.basename); this.fileNameEl?.setAttribute("title", file.path);
   }
   followFile(file: TFile): void {
@@ -539,7 +540,7 @@ export class EditorialWorkspaceView extends ItemView {
     if (this.generateButton) { this.generateButton.disabled = this.busy || !this.article; this.generateButton.setText(this.busy ? "正在处理…" : this.draft.coverPath ? "重新生成封面" : "生成封面"); }
     if (this.importButton) this.importButton.disabled = this.busy || !this.article;
     if (this.draftButton) {
-      this.draftButton.disabled = this.drafting || this.loading || !this.article;
+      this.draftButton.disabled = this.drafting || this.preparingDraft || this.loading || !this.article;
       this.draftButton.setText(this.drafting ? "存草稿中…" : draftMediaIdForAccount(this.draft, this.plugin.settings.wechatAppId) ? "更新草稿" : "存草稿");
     }
     this.updatePreflightStatus();
@@ -745,7 +746,7 @@ export class EditorialWorkspaceView extends ItemView {
     }
   }
   async sendDraft(): Promise<void> {
-    if (this.closed || !this.articleFile || this.drafting || this.loading) return;
+    if (this.closed || !this.articleFile || this.drafting || this.preparingDraft) return;
     const appId = (this.plugin.settings.wechatAppId || "").trim();
     const secret = this.plugin.getWechatSecret();
     if (!appId || !secret) {
@@ -753,50 +754,57 @@ export class EditorialWorkspaceView extends ItemView {
       return;
     }
     const file = this.articleFile;
-    await this.refresh();
-    if (this.closed || this.articleFile !== file || !this.article || this.loading) return;
-    const article = {
-      ...this.article,
-      assets: [...this.article.assets],
-      images: this.article.images.map((image) => ({ ...image })),
-      imageSources: { ...this.article.imageSources },
-    };
-    const draft = { ...this.draft };
-    const title = (draft.title || article.title).trim();
-    const titleLength = [...title].length;
-    if (!titleLength) { new Notice("请先填写文章标题。"); return; }
-    if (titleLength > 32) { new Notice(`标题 ${titleLength} 字，公众号草稿接口上限 32 字，请缩短后再发送。`); return; }
-    if (draft.author && [...draft.author.trim()].length > 16) { new Notice("作者超过公众号草稿接口的 16 字上限。"); return; }
-    const coverFile = draft.coverPath ? this.app.vault.getFileByPath(draft.coverPath) : null;
-    if (!coverFile) {
-      new Notice("请先生成或导入封面，再保存到草稿箱。");
-      if (this.panelMode !== "cover") this.openPanel("cover", this.shell?.querySelector<HTMLElement>('[data-panel="cover"]') ?? this.contentEl);
-      return;
+    this.preparingDraft = true;
+    this.updateActions();
+    try {
+      await this.refresh();
+      if (this.closed || this.articleFile !== file || !this.article || this.loading) return;
+      const article = {
+        ...this.article,
+        assets: [...this.article.assets],
+        images: this.article.images.map((image) => ({ ...image })),
+        imageSources: { ...this.article.imageSources },
+      };
+      const draft = { ...this.draft };
+      const title = (draft.title || article.title).trim();
+      const titleLength = [...title].length;
+      if (!titleLength) { new Notice("请先填写文章标题。"); return; }
+      if (titleLength > 32) { new Notice(`标题 ${titleLength} 字，公众号草稿接口上限 32 字，请缩短后再发送。`); return; }
+      if (draft.author && [...draft.author.trim()].length > 16) { new Notice("作者超过公众号草稿接口的 16 字上限。"); return; }
+      const coverFile = draft.coverPath ? this.app.vault.getFileByPath(draft.coverPath) : null;
+      if (!coverFile) {
+        new Notice("请先生成或导入封面，再保存到草稿箱。");
+        if (this.panelMode !== "cover") this.openPanel("cover", this.shell?.querySelector<HTMLElement>('[data-panel="cover"]') ?? this.contentEl);
+        return;
+      }
+      const badImages = article.images.filter((image) => image.issue || image.kind === "temporary");
+      if (badImages.length) {
+        new Notice(`有 ${badImages.length} 张图片不能直接上传（缺图或临时地址），请先在图片面板处理。`);
+        if (this.panelMode !== "images") this.openPanel("images", this.imagesButton ?? this.contentEl);
+        return;
+      }
+      // Address problems stop here; network failures can only surface mid-upload.
+      const remoteProblem = remoteImageProblem(article.images);
+      if (remoteProblem) {
+        new Notice(remoteProblem);
+        if (this.panelMode !== "images") this.openPanel("images", this.imagesButton ?? this.contentEl);
+        return;
+      }
+      const estimated = estimateDraftHtmlSize(article.html, 40);
+      if (estimated.characters >= 20000) {
+        new Notice(`正文约 ${estimated.characters} 字符，超过公众号草稿接口的 2 万字符上限；请拆分文章或压缩内容。`);
+        return;
+      }
+      if (estimated.bytes >= 1024 * 1024) {
+        new Notice(`正文约 ${Math.round(estimated.bytes / 1024)} KB，超过公众号草稿接口的 1 MB 上限；请拆分文章或压缩内容。`);
+        return;
+      }
+      const summary = buildDraftSummary({ article, draft, coverFile, appId, accountId: this.plugin.settings.wechatAccountId || "" });
+      new DraftConfirmModal(this.app, summary, (createNew) => void this.performDraft({ article, file, draft, coverFile, appId, secret }, createNew)).open();
+    } finally {
+      this.preparingDraft = false;
+      this.updateActions();
     }
-    const badImages = article.images.filter((image) => image.issue || image.kind === "temporary");
-    if (badImages.length) {
-      new Notice(`有 ${badImages.length} 张图片不能直接上传（缺图或临时地址），请先在图片面板处理。`);
-      if (this.panelMode !== "images") this.openPanel("images", this.imagesButton ?? this.contentEl);
-      return;
-    }
-    // Address problems stop here; network failures can only surface mid-upload.
-    const remoteProblem = remoteImageProblem(article.images);
-    if (remoteProblem) {
-      new Notice(remoteProblem);
-      if (this.panelMode !== "images") this.openPanel("images", this.imagesButton ?? this.contentEl);
-      return;
-    }
-    const estimated = estimateDraftHtmlSize(article.html, 40);
-    if (estimated.characters >= 20000) {
-      new Notice(`正文约 ${estimated.characters} 字符，超过公众号草稿接口的 2 万字符上限；请拆分文章或压缩内容。`);
-      return;
-    }
-    if (estimated.bytes >= 1024 * 1024) {
-      new Notice(`正文约 ${Math.round(estimated.bytes / 1024)} KB，超过公众号草稿接口的 1 MB 上限；请拆分文章或压缩内容。`);
-      return;
-    }
-    const summary = buildDraftSummary({ article, draft, coverFile, appId, accountId: this.plugin.settings.wechatAccountId || "" });
-    new DraftConfirmModal(this.app, summary, (createNew) => void this.performDraft({ article, file, draft, coverFile, appId, secret }, createNew)).open();
   }
   private async performDraft(job: DraftJob, createNew: boolean): Promise<void> {
     if (this.drafting) return;
