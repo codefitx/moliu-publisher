@@ -393,3 +393,31 @@ test("first enable detaches empty right-sidebar leaf if setViewState fails", asy
   assert.equal(h.calls.saves, 0);
   assert.deepEqual(globalThis.__moliuNotices, ["墨流操作失败：view init failed"]);
 });
+
+test("unloading closes tracked modals and blocks stale writes to data.json and SecretStorage", async () => {
+  const h = await host();
+  let secretWrites = 0;
+  h.plugin.app.secretStorage = {
+    getSecret: () => "",
+    setSecret: () => { secretWrites += 1; },
+  };
+  let openClosed = 0;
+  let alreadyClosed = 0;
+  h.plugin.trackModal({ close: () => { openClosed += 1; } });
+  const untrack = h.plugin.trackModal({ close: () => { alreadyClosed += 1; } });
+  untrack();
+
+  h.plugin.unload();
+  assert.equal(openClosed, 1);
+  assert.equal(alreadyClosed, 0);
+
+  await h.plugin.persist();
+  assert.equal(h.calls.saves, 0);
+
+  await assert.rejects(
+    h.plugin.saveWechatSettings("wx-stale", "gh_stale", "sec-stale", { apiBaseUrl: "https://proxy.example.com/wx", proxyToken: "tok-stale" }),
+    /插件已重新加载/,
+  );
+  assert.equal(h.calls.saves, 0);
+  assert.equal(secretWrites, 0);
+});

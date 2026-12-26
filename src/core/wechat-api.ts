@@ -4,6 +4,7 @@ export interface WechatRequest {
   url: string;
   method?: string;
   contentType?: string;
+  headers?: Record<string, string>;
   body?: string | ArrayBuffer;
   throw?: boolean;
 }
@@ -21,8 +22,16 @@ export type WechatTransport = (request: WechatRequest) => Promise<WechatResponse
 export interface WechatClientOptions {
   appId: string;
   secret: string;
+  apiBaseUrl?: string;
+  proxyToken?: string;
   transport: WechatTransport;
   now?: () => number;
+}
+
+export interface WechatEgressCheckResult {
+  ip: string;
+  alreadyWhitelisted: boolean;
+  viaProxy: boolean;
 }
 
 export interface WechatArticlePayload {
@@ -50,7 +59,46 @@ export class WechatApiError extends Error {
   }
 }
 
-const API = "https://api.weixin.qq.com/cgi-bin";
+export const DEFAULT_WECHAT_API_BASE = "https://api.weixin.qq.com";
+export const WECHAT_PROXY_TOKEN_HEADER = "X-Moliu-Proxy-Token";
+
+/** Validates and normalizes an optional custom WeChat API reverse-proxy base URL. */
+export function normalizeWechatApiBaseUrl(raw?: string): string {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return "";
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new WechatApiError("微信 API 中转地址格式无效，请填写完整的 https:// 地址。");
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  const isLocalHttp = parsed.protocol === "http:" && (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]");
+  if (parsed.protocol !== "https:" && !isLocalHttp) {
+    throw new WechatApiError("微信 API 中转地址必须使用 https://（仅本机调试允许 http://localhost）。");
+  }
+  if (parsed.username || parsed.password) {
+    throw new WechatApiError("微信 API 中转地址不能包含用户名或密码，请改用中转密钥。");
+  }
+  if (parsed.search || parsed.hash) {
+    throw new WechatApiError("微信 API 中转地址不能包含查询参数或锚点。");
+  }
+  const pathname = parsed.pathname.replace(/\/+$/, "").replace(/\/cgi-bin$/i, "");
+  const normalized = `${parsed.origin}${pathname}`;
+  if (normalized.toLowerCase() === DEFAULT_WECHAT_API_BASE) return "";
+  return normalized;
+}
+
+/** Returns a short host label for display in settings and confirmation dialogs. */
+export function wechatApiHostLabel(raw?: string): string {
+  try {
+    const normalized = normalizeWechatApiBaseUrl(raw);
+    if (!normalized) return "api.weixin.qq.com";
+    return new URL(normalized).host;
+  } catch {
+    return (raw ?? "").trim() || "api.weixin.qq.com";
+  }
+}
 
 /** Estimates post-upload draft HTML size by replacing data/external image URLs with a fixed-length placeholder. */
 export function estimateDraftHtmlSize(html: string, imageUrlLength = 80): { characters: number; bytes: number } {
@@ -109,11 +157,24 @@ export class WechatClient {
   }
 
   async detectPublicIp(): Promise<string> {
+    const result = await this.checkEgressIp();
+    if (result.ip) return result.ip;
+    throw new WechatApiError("通过中转地址已连通微信，说明中转服务器出口 IP 已在白名单中。");
+  }
+
+  async checkEgressIp(): Promise<WechatEgressCheckResult> {
+    this.apiPrefix();
+    const viaProxy = this.usesCustomBase();
     try {
       await this.getAccessToken(true);
     } catch (error) {
-      if (error instanceof WechatApiError && error.code === 40164 && error.ip) return error.ip;
+      if (error instanceof WechatApiError && error.code === 40164 && error.ip) {
+        return { ip: error.ip, alreadyWhitelisted: false, viaProxy };
+      }
       throw error;
+    }
+    if (viaProxy) {
+      return { ip: "", alreadyWhitelisted: true, viaProxy: true };
     }
     const providers = ["https://api.ipify.org?format=json", "https://4.ipw.cn", "https://ipv4.icanhazip.com"];
     const errors: string[] = [];
@@ -129,7 +190,7 @@ export class WechatClient {
         const ip = candidate.match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/)?.[0];
         // A provider answering with a private or reserved address would send
         // the user to the whitelist with an entry that can never work.
-        if (ip && isPublicIpv4(ip)) return ip;
+        if (ip && isPublicIpv4(ip)) return { ip, alreadyWhitelisted: true, viaProxy: false };
         errors.push("返回内容没有可用的公网 IPv4");
       } catch (error) {
         errors.push(error instanceof Error ? error.message : String(error));
@@ -140,21 +201,21 @@ export class WechatClient {
 
   async uploadContentImage(bytes: Uint8Array, mime: string): Promise<string> {
     const part = multipart("media", bytes, mime, `moliu-image.${extensionFor(mime)}`);
-    const data = await this.requestWithToken(`${API}/media/uploadimg`, "POST", part.body, part.contentType);
+    const data = await this.requestWithToken(`${this.apiPrefix()}/media/uploadimg`, "POST", part.body, part.contentType);
     if (typeof data.url !== "string" || !data.url) throw new WechatApiError("微信没有返回正文图片地址，请重试。");
     return data.url;
   }
 
   async uploadCover(bytes: Uint8Array, mime: string): Promise<string> {
     const part = multipart("media", bytes, mime, `moliu-cover.${extensionFor(mime)}`);
-    const data = await this.requestWithToken(`${API}/material/add_material?type=image`, "POST", part.body, part.contentType);
+    const data = await this.requestWithToken(`${this.apiPrefix()}/material/add_material?type=image`, "POST", part.body, part.contentType);
     if (typeof data.media_id !== "string" || !data.media_id) throw new WechatApiError("微信没有返回封面素材 id，请重试。");
     return data.media_id;
   }
 
   async createDraft(article: WechatArticlePayload): Promise<string> {
     validateArticleForDraft(article);
-    const data = await this.requestWithToken(`${API}/draft/add`, "POST", JSON.stringify({ articles: [article] }), "application/json; charset=utf-8");
+    const data = await this.requestWithToken(`${this.apiPrefix()}/draft/add`, "POST", JSON.stringify({ articles: [article] }), "application/json; charset=utf-8");
     if (typeof data.media_id !== "string" || !data.media_id) throw new WechatApiError("微信没有返回草稿 media_id，请到后台确认是否已创建。", undefined, undefined, true);
     return data.media_id;
   }
@@ -162,12 +223,12 @@ export class WechatClient {
   async updateDraft(mediaId: string, article: WechatArticlePayload): Promise<void> {
     if (!mediaId) throw new WechatApiError("缺少要更新的草稿 media_id。");
     validateArticleForDraft(article);
-    await this.requestWithToken(`${API}/draft/update`, "POST", JSON.stringify({ media_id: mediaId, index: 0, articles: article }), "application/json; charset=utf-8");
+    await this.requestWithToken(`${this.apiPrefix()}/draft/update`, "POST", JSON.stringify({ media_id: mediaId, index: 0, articles: article }), "application/json; charset=utf-8");
   }
 
   async getDraft(mediaId: string): Promise<WechatDraftRecord> {
     if (!mediaId) throw new WechatApiError("缺少要查询的草稿 media_id。");
-    const data = await this.requestWithToken(`${API}/draft/get`, "POST", JSON.stringify({ media_id: mediaId }), "application/json; charset=utf-8");
+    const data = await this.requestWithToken(`${this.apiPrefix()}/draft/get`, "POST", JSON.stringify({ media_id: mediaId }), "application/json; charset=utf-8");
     let content: Record<string, unknown> = {};
     if (typeof data.content === "string") {
       try {
@@ -190,8 +251,22 @@ export class WechatClient {
     };
   }
 
+  private apiPrefix(): string {
+    return `${normalizeWechatApiBaseUrl(this.options.apiBaseUrl) || DEFAULT_WECHAT_API_BASE}/cgi-bin`;
+  }
+
+  private usesCustomBase(): boolean {
+    return Boolean(normalizeWechatApiBaseUrl(this.options.apiBaseUrl));
+  }
+
+  private proxyHeaders(): Record<string, string> | undefined {
+    if (!this.usesCustomBase()) return undefined;
+    const token = (this.options.proxyToken ?? "").trim();
+    return token ? { [WECHAT_PROXY_TOKEN_HEADER]: token } : undefined;
+  }
+
   private async fetchAccessToken(): Promise<string> {
-    const url = `${API}/token?grant_type=client_credential&appid=${encodeURIComponent(this.options.appId.trim())}&secret=${encodeURIComponent(this.options.secret.trim())}`;
+    const url = `${this.apiPrefix()}/token?grant_type=client_credential&appid=${encodeURIComponent(this.options.appId.trim())}&secret=${encodeURIComponent(this.options.secret.trim())}`;
     const data = await this.requestJson(url, "GET");
     if (typeof data.access_token !== "string" || !data.access_token) throw new WechatApiError("微信没有返回 access_token，请检查 AppID 和 AppSecret。");
     const expires = Number(data.expires_in);
@@ -222,7 +297,7 @@ export class WechatClient {
     const unknownResult = method.toUpperCase() === "POST" && /\/draft\/(?:add|update)\?/.test(url);
     let response: WechatResponse;
     try {
-      response = await this.send({ url, method, body, contentType, throw: false });
+      response = await this.send({ url, method, body, contentType, headers: this.proxyHeaders(), throw: false });
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       throw new WechatApiError(`无法连接微信接口：${this.redact(detail) || "网络错误"}`, undefined, undefined, unknownResult);
@@ -234,8 +309,17 @@ export class WechatClient {
     else {
       try { data = JSON.parse(response.text) as Record<string, unknown>; } catch { data = null; }
     }
+    const isWechatError = Boolean(data && typeof data.errcode === "number" && data.errcode !== 0);
+    if (this.usesCustomBase() && !isWechatError) {
+      if (response.status === 401 || response.status === 403) {
+        throw new WechatApiError(`中转服务鉴权失败（HTTP ${response.status}），请检查中转密钥。`);
+      }
+      if (response.status === 404) {
+        throw new WechatApiError("中转地址路径无效（HTTP 404），请检查微信 API 中转地址。");
+      }
+    }
     if (!data) throw new WechatApiError(`微信接口返回了无法解析的响应（HTTP ${response.status}）。`, undefined, undefined, unknownResult);
-    if (typeof data.errcode === "number" && data.errcode !== 0) throw toWechatError(data);
+    if (isWechatError) throw toWechatError(data);
     if (response.status >= 400) throw new WechatApiError(`微信接口请求失败（HTTP ${response.status}）。`, undefined, undefined, unknownResult && response.status >= 500);
     return data;
   }
@@ -258,6 +342,11 @@ export class WechatClient {
       safe = safe.split(this.options.secret).join("[secret]");
       const encoded = encodeURIComponent(this.options.secret);
       if (encoded) safe = safe.split(encoded).join("[secret]");
+    }
+    if (this.options.proxyToken) {
+      safe = safe.split(this.options.proxyToken).join("[proxy-token]");
+      const encoded = encodeURIComponent(this.options.proxyToken);
+      if (encoded) safe = safe.split(encoded).join("[proxy-token]");
     }
     if (this.token) safe = safe.split(this.token).join("[token]");
     return safe;

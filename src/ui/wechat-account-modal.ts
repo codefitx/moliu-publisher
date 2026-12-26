@@ -1,16 +1,21 @@
 import { Notice, Setting, Modal, requestUrl, type App } from "obsidian";
 import type EditorialPublisherPlugin from "../main";
-import { WechatClient, WechatApiError } from "../core/wechat-api";
+import { normalizeWechatApiBaseUrl, WECHAT_PROXY_TOKEN_HEADER, WechatClient, WechatApiError } from "../core/wechat-api";
 import { copyPlainText } from "../core/clipboard";
 
 export class WechatAccountModal extends Modal {
   private appId = "";
   private accountId = "";
   private secret = "";
+  private apiBaseUrl = "";
+  private proxyToken = "";
+  private clearProxyToken = false;
+  private untrackModal: (() => void) | null = null;
   private publicIp = "";
   private detectingIp = false;
   private statusEl: HTMLElement | null = null;
   private secretInput: { setValue(value: string): void } | null = null;
+  private proxyTokenInput: { setValue(value: string): void } | null = null;
   private ipSetting: Setting | null = null;
   private copyIpButton: { setDisabled(disabled: boolean): void } | null = null;
 
@@ -19,13 +24,18 @@ export class WechatAccountModal extends Modal {
   }
 
   onOpen(): void {
+    this.untrackModal = this.plugin.trackModal?.(this) ?? null;
+    this.secret = "";
+    this.proxyToken = "";
+    this.clearProxyToken = false;
     this.titleEl.setText("微信草稿箱");
     this.contentEl.addClass("ml-wechat-account");
     this.appId = this.plugin.settings.wechatAppId;
     this.accountId = this.plugin.settings.wechatAccountId;
+    this.apiBaseUrl = this.plugin.settings.wechatApiBaseUrl;
     this.contentEl.createEl("p", {
       cls: "ml-wechat-intro",
-      text: "直连微信公众号草稿箱。AppSecret 只保存在 Obsidian SecretStorage，不写入插件 data.json；正文、图片和封面会通过 HTTPS 发送到微信服务器。",
+      text: "直连微信公众号草稿箱，或通过自建 HTTPS 反代转发。AppSecret 和中转密钥只保存在 Obsidian SecretStorage，不写入插件 data.json；正文、图片和封面会通过 HTTPS 发送到微信或你配置的自建中转。",
     });
 
     new Setting(this.contentEl)
@@ -53,6 +63,39 @@ export class WechatAccountModal extends Modal {
         text.inputEl.autocomplete = "off";
       });
 
+    new Setting(this.contentEl)
+      .setName("API 中转地址（可选）")
+      .setDesc("固定出口 IP 的 HTTPS 反代地址，留空则直连 api.weixin.qq.com。适合动态 IP 或常切代理的环境。")
+      .addText((text) => {
+        text.setPlaceholder("https://your-proxy.example.com/moliu-wx").setValue(this.apiBaseUrl).onChange((value) => { this.apiBaseUrl = value; });
+      });
+
+    const proxyTokenSaved = Boolean(this.plugin.getWechatProxyToken());
+    const proxyTokenSetting = new Setting(this.contentEl)
+      .setName("中转密钥（可选）")
+      .setDesc(
+        proxyTokenSaved
+          ? `已保存到 Obsidian SecretStorage；留空保持不变。仅在填写中转地址时通过 ${WECHAT_PROXY_TOKEN_HEADER} 发送。`
+          : `仅在填写中转地址时通过 ${WECHAT_PROXY_TOKEN_HEADER} 发送；只保存到 Obsidian SecretStorage，不写入 data.json。`,
+      )
+      .addText((text) => {
+        this.proxyTokenInput = text;
+        text.setPlaceholder(proxyTokenSaved ? "已保存，留空保持不变" : "填写中转密钥").onChange((value) => {
+          this.proxyToken = value;
+          if (value.trim()) this.clearProxyToken = false;
+        });
+        text.inputEl.type = "password";
+        text.inputEl.autocomplete = "off";
+      });
+    if (proxyTokenSaved) {
+      proxyTokenSetting.addButton((button) => button.setButtonText("清除").onClick(() => {
+        this.proxyToken = "";
+        this.clearProxyToken = true;
+        this.proxyTokenInput?.setValue("");
+        this.setStatus("已标记清除中转密钥，点保存后生效。");
+      }));
+    }
+
     this.ipSetting = new Setting(this.contentEl)
       .setName("IP 白名单辅助")
       .setDesc("只有直连微信 API 需要；复制排版不需要。优先检测微信接口实际看到的出口 IP。")
@@ -66,7 +109,13 @@ export class WechatAccountModal extends Modal {
       }));
 
     this.statusEl = this.contentEl.createDiv({ cls: "ml-wechat-status", attr: { role: "status", "aria-live": "polite" } });
-    this.setStatus(saved ? "已保存 AppSecret。可先测试连接。" : "尚未保存 AppSecret。");
+    this.setStatus(
+      saved && proxyTokenSaved
+        ? "已保存 AppSecret 和中转密钥。可先测试连接。"
+        : saved
+          ? "已保存 AppSecret。可先测试连接。"
+          : "尚未保存 AppSecret。",
+    );
 
     new Setting(this.contentEl)
       .addButton((button) => button.setButtonText("测试连接").onClick(() => void this.test()))
@@ -79,27 +128,36 @@ export class WechatAccountModal extends Modal {
     });
   }
 
-  private credentials(): { appId: string; accountId: string; secret: string } {
+  private credentials(): { appId: string; accountId: string; secret: string; apiBaseUrl: string; proxyToken: string } {
     return {
       appId: this.appId.trim(),
       accountId: this.accountId.trim(),
       secret: this.secret.trim() || this.plugin.getWechatSecret(),
+      apiBaseUrl: normalizeWechatApiBaseUrl(this.apiBaseUrl),
+      proxyToken: this.clearProxyToken ? "" : (this.proxyToken.trim() || this.plugin.getWechatProxyToken()),
     };
   }
 
-  private client(appId: string, secret: string): WechatClient {
-    if (appId === this.plugin.settings.wechatAppId.trim() && secret === this.plugin.getWechatSecret()) {
-      return this.plugin.getWechatClient(appId, secret);
+  private client(appId: string, secret: string, apiBaseUrl: string, proxyToken: string): WechatClient {
+    if (
+      appId === this.plugin.settings.wechatAppId.trim()
+      && secret === this.plugin.getWechatSecret()
+      && apiBaseUrl === this.plugin.settings.wechatApiBaseUrl.trim()
+      && proxyToken === this.plugin.getWechatProxyToken()
+    ) {
+      return this.plugin.getWechatClient(appId, secret, apiBaseUrl, proxyToken);
     }
-    return new WechatClient({ appId, secret, transport: (request) => requestUrl(request) });
+    return new WechatClient({ appId, secret, apiBaseUrl, proxyToken, transport: (request) => requestUrl(request) });
   }
 
   private async test(): Promise<void> {
-    const { appId, secret } = this.credentials();
+    let creds: ReturnType<WechatAccountModal["credentials"]>;
+    try { creds = this.credentials(); } catch (error) { this.setStatus(this.errorText(error), true); return; }
+    const { appId, secret, apiBaseUrl, proxyToken } = creds;
     if (!appId || !secret) { this.setStatus("请先填写 AppID 和 AppSecret。", true); return; }
     this.setStatus("正在测试连接…");
     try {
-      await this.client(appId, secret).testConnection();
+      await this.client(appId, secret, apiBaseUrl, proxyToken).testConnection();
       this.setStatus("access_token 已获取；保存后发送草稿时会再验证草稿和素材权限。");
     } catch (error) {
       this.setStatus(this.errorText(error), true);
@@ -108,16 +166,26 @@ export class WechatAccountModal extends Modal {
 
   private async detectIp(): Promise<void> {
     if (this.detectingIp) return;
-    const { appId, secret } = this.credentials();
+    let creds: ReturnType<WechatAccountModal["credentials"]>;
+    try { creds = this.credentials(); } catch (error) { this.setStatus(this.errorText(error), true); return; }
+    const { appId, secret, apiBaseUrl, proxyToken } = creds;
     if (!appId || !secret) { this.setStatus("请先填写 AppID 和 AppSecret。", true); return; }
     this.detectingIp = true;
     this.setStatus("正在检测微信实际看到的出口 IP…");
     try {
-      const ip = await this.client(appId, secret).detectPublicIp();
-      this.publicIp = ip;
-      this.copyIpButton?.setDisabled(false);
-      this.ipSetting?.setDesc(`当前公网 IP：${ip}。复制后加入公众号 IP 白名单。`);
-      this.setStatus(`已检测到公网 IP：${ip}`);
+      const result = await this.client(appId, secret, apiBaseUrl, proxyToken).checkEgressIp();
+      if (result.ip) {
+        this.publicIp = result.ip;
+        this.copyIpButton?.setDisabled(false);
+        const label = result.viaProxy ? "中转出口 IP" : "当前公网 IP";
+        this.ipSetting?.setDesc(`${label}：${result.ip}。复制后加入公众号 IP 白名单。`);
+        this.setStatus(`已检测到${label}：${result.ip}`);
+      } else {
+        this.publicIp = "";
+        this.copyIpButton?.setDisabled(true);
+        this.ipSetting?.setDesc("已通过中转地址连通微信，中转服务器出口 IP 已在白名单中。");
+        this.setStatus("中转服务器出口 IP 已在公众号白名单中，无需再添加本机 IP。");
+      }
     } catch (error) {
       this.setStatus(this.errorText(error), true);
     } finally {
@@ -136,11 +204,16 @@ export class WechatAccountModal extends Modal {
   }
 
   private async save(): Promise<void> {
-    const { appId, accountId, secret } = this.credentials();
+    let creds: ReturnType<WechatAccountModal["credentials"]>;
+    try { creds = this.credentials(); } catch (error) { this.setStatus(this.errorText(error), true); return; }
+    const { appId, accountId, secret, apiBaseUrl } = creds;
     if (!appId) { this.setStatus("AppID 不能为空。", true); return; }
     if (!secret) { this.setStatus("请填写 AppSecret。", true); return; }
     try {
-      await this.plugin.saveWechatSettings(appId, accountId, this.secret.trim() || undefined);
+      await this.plugin.saveWechatSettings(appId, accountId, this.secret.trim() || undefined, {
+        apiBaseUrl,
+        proxyToken: this.clearProxyToken ? "" : (this.proxyToken.trim() || undefined),
+      });
       new Notice("微信草稿箱配置已保存。");
       this.onSaved?.();
       this.close();
@@ -150,12 +223,16 @@ export class WechatAccountModal extends Modal {
   }
 
   private async clear(): Promise<void> {
-    const { appId, accountId } = this.credentials();
+    const appId = this.appId.trim();
+    const accountId = this.accountId.trim();
     try {
-      await this.plugin.saveWechatSettings(appId, accountId, "");
+      await this.plugin.saveWechatSettings(appId, accountId, "", { proxyToken: "" });
       this.secret = "";
+      this.proxyToken = "";
+      this.clearProxyToken = false;
       this.secretInput?.setValue("");
-      this.setStatus("AppSecret 已从 Obsidian SecretStorage 清除。");
+      this.proxyTokenInput?.setValue("");
+      this.setStatus("AppSecret 和中转密钥已从 Obsidian SecretStorage 清除。");
     } catch (error) {
       this.setStatus(this.errorText(error), true);
     }
@@ -172,6 +249,8 @@ export class WechatAccountModal extends Modal {
   }
 
   onClose(): void {
+    this.untrackModal?.();
+    this.untrackModal = null;
     this.contentEl.empty();
   }
 }

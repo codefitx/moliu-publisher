@@ -3,7 +3,7 @@ import type EditorialPublisherPlugin from "../main";
 import type { ArticleDraft, PreparedArticle } from "../types";
 import { draftMediaIdForAccount } from "../core/drafts";
 import { imageMime } from "../core/media";
-import { WechatApiError } from "../core/wechat-api";
+import { normalizeWechatApiBaseUrl, wechatApiHostLabel, WechatApiError } from "../core/wechat-api";
 import { prepareDraft, remoteImageHosts, savePreparedDraft, uploadDraftCover } from "../core/wechat-draft";
 import { fetchRemoteImage } from "../core/wechat-remote-image";
 import type { DraftSummary } from "./draft-confirm-modal";
@@ -35,13 +35,20 @@ export function formatDraftError(error: unknown): string {
   return `草稿未保存：${error instanceof Error ? error.message : String(error)}`;
 }
 
-export function buildDraftSummary(job: { article: PreparedArticle; draft: ArticleDraft; coverFile: TFile; appId: string; accountId: string }): DraftSummary {
-  const { article, draft, coverFile, appId, accountId } = job;
+export function buildDraftSummary(job: { article: PreparedArticle; draft: ArticleDraft; coverFile: TFile; appId: string; accountId: string; apiBaseUrl?: string }): DraftSummary {
+  const { article, draft, coverFile, appId, accountId, apiBaseUrl } = job;
   const remoteHosts = remoteImageHosts(article.images);
+  let apiHost: string | undefined;
+  try {
+    if (normalizeWechatApiBaseUrl(apiBaseUrl)) apiHost = wechatApiHostLabel(apiBaseUrl);
+  } catch {
+    apiHost = wechatApiHostLabel(apiBaseUrl);
+  }
   return {
     title: (draft.title || article.title).trim(),
     appId,
     accountId: accountId.trim(),
+    ...(apiHost ? { apiHost } : {}),
     imageCount: article.images.length,
     // The user should see which sites will be contacted before confirming.
     remote: remoteHosts.length

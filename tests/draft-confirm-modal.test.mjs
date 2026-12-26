@@ -82,3 +82,9 @@ test("a long list of sites is shortened to the first four with the total", () =>
   const modal = render({ ...base, remote: { count: 9, hosts } });
   assert.match(modal.contentEl.textContent, /9 张，下载后转存：a\.example、b\.example、c\.example、d\.example 等 6 个站点/);
 });
+
+test("a custom proxy host is shown in the summary and help text", () => {
+  const modal = render({ ...base, apiHost: "proxy.example.com" });
+  assert.match(modal.contentEl.textContent, /API 中转proxy\.example\.com/);
+  assert.match(modal.contentEl.textContent, /通过自建中转 proxy\.example\.com 转发到微信/);
+});

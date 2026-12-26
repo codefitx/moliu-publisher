@@ -76,12 +76,12 @@
 
 默认完全离线，没有遥测，也没有墨流服务器。只有在下面几种操作时会联网：
 
-- **测试连接**：请求 `api.weixin.qq.com`，用 AppID 和 AppSecret 换取 `access_token`。
-- **检测出口 IP**：优先读取微信返回结果，连接成功时按需向 `api.ipify.org`、`4.ipw.cn` 或 `ipv4.icanhazip.com` 查询，不发送密钥或正文。
-- **存草稿**：先从确认过的外链站点下载 HTTPS 图片，再上传正文、图片和封面到 `api.weixin.qq.com`。
+- **测试连接**：请求 `api.weixin.qq.com`（或你填写的自建 HTTPS 中转地址），用 AppID 和 AppSecret 换取 `access_token`。
+- **检测出口 IP**：优先读取微信返回结果，直连模式连接成功时按需向 `api.ipify.org`、`4.ipw.cn` 或 `ipv4.icanhazip.com` 查询，不发送密钥或正文。
+- **存草稿**：先从确认过的外链站点下载 HTTPS 图片，再上传正文、图片和封面到 `api.weixin.qq.com`（或你填写的自建 HTTPS 中转地址）。
 - **预览外链图片**：由预览框直接加载原图地址。
 
-AppSecret 只存在 Obsidian `SecretStorage` 里，不写入 `data.json`。`access_token` 只放在内存中。外链转存前会列出所有域名让你确认，并且只允许公网 HTTPS 地址；由于 Obsidian 的 `requestUrl` 内部自行处理重定向和 DNS，请只对可信笔记使用。
+AppSecret 和可选的中转密钥（通过 `X-Moliu-Proxy-Token` 请求头发送，仅在填写自建中转地址时附加）只存在 Obsidian `SecretStorage` 里，不写入 `data.json`。`access_token` 只放在内存中。外链转存前会列出所有域名让你确认，并且只允许公网 HTTPS 地址；由于 Obsidian 的 `requestUrl` 内部自行处理重定向和 DNS，请只对可信笔记使用。
 
 ## 开发
 

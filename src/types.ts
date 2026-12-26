@@ -20,6 +20,7 @@ export interface PublisherSettings {
   imageOptimization: ImageOptimizationPreset;
   wechatAppId: string;
   wechatAccountId: string;
+  wechatApiBaseUrl: string;
   wechatCoverMedia: Record<string, WechatCoverMediaRecord>;
 }
 
@@ -74,6 +75,7 @@ export const DEFAULT_SETTINGS: PublisherSettings = {
   imageOptimization: "wechat-hd",
   wechatAppId: "",
   wechatAccountId: "",
+  wechatApiBaseUrl: "",
   wechatCoverMedia: {},
 };
 

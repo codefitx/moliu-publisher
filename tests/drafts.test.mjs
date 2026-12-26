@@ -116,3 +116,9 @@ test("imageOptimization validates allowed presets and defaults invalid values to
   assert.equal(readSettings({ imageOptimization: "ultra-bad" }).imageOptimization, "wechat-hd");
   assert.equal(readSettings({ imageOptimization: 123 }).imageOptimization, "wechat-hd");
 });
+
+test("wechatApiBaseUrl trims valid strings and falls back to empty for invalid types", () => {
+  assert.equal(readSettings({}).wechatApiBaseUrl, "");
+  assert.equal(readSettings({ wechatApiBaseUrl: "  https://proxy.example.com/moliu-wx  " }).wechatApiBaseUrl, "https://proxy.example.com/moliu-wx");
+  assert.equal(readSettings({ wechatApiBaseUrl: 123 }).wechatApiBaseUrl, "");
+});

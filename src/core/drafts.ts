@@ -14,6 +14,7 @@ export function readSettings(value: unknown): PublisherSettings {
     footerText: string(source.footerText, ""),
     imageOptimization: optimizationPreset(source.imageOptimization),
     wechatAppId: string(source.wechatAppId, ""), wechatAccountId: string(source.wechatAccountId, ""),
+    wechatApiBaseUrl: string(source.wechatApiBaseUrl, "").trim(),
     wechatCoverMedia: coverMediaRecords(source.wechatCoverMedia),
   };
 }

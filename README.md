@@ -76,12 +76,12 @@ Generated covers and Mermaid PNGs follow Obsidian's **Settings → Files and lin
 
 Offline by default, with no telemetry and no Moliu servers. Network requests only happen when you trigger them:
 
-- **Test connection**: Calls `api.weixin.qq.com` with your AppID and AppSecret to fetch an `access_token`.
-- **Detect egress IP**: Reads WeChat's response first, falling back to `api.ipify.org`, `4.ipw.cn`, or `ipv4.icanhazip.com` if auth succeeds. No secrets or note content are sent to IP services.
-- **Save draft**: Downloads confirmed HTTPS external images, then uploads body, images, and cover directly to `api.weixin.qq.com`.
+- **Test connection**: Calls `api.weixin.qq.com` (or your configured self-hosted HTTPS proxy) with your AppID and AppSecret to fetch an `access_token`.
+- **Detect egress IP**: Reads WeChat's response first; in direct mode, falls back to `api.ipify.org`, `4.ipw.cn`, or `ipv4.icanhazip.com` if auth succeeds. No secrets or note content are sent to IP services.
+- **Save draft**: Downloads confirmed HTTPS external images, then uploads body, images, and cover directly to `api.weixin.qq.com` (or your configured self-hosted HTTPS proxy).
 - **Preview external images**: Loaded directly from their original hosts inside the preview frame.
 
-`AppSecret` is kept only in Obsidian `SecretStorage`, never in `data.json`, and `access_token` stays in memory. Before downloading external images for a draft, a dialog lists every host and only allows public HTTPS URLs. Because Obsidian's `requestUrl` handles redirects and DNS internally, only use external image transfer on notes you trust.
+`AppSecret` and the optional proxy token (sent via the `X-Moliu-Proxy-Token` header only when a custom proxy URL is configured) are kept only in Obsidian `SecretStorage`, never in `data.json`, and `access_token` stays in memory. Before downloading external images for a draft, a dialog lists every host and only allows public HTTPS URLs. Because Obsidian's `requestUrl` handles redirects and DNS internally, only use external image transfer on notes you trust.
 
 ## Development
 

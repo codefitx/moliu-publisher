@@ -2,7 +2,16 @@ if (typeof globalThis.window === "undefined") globalThis.window = globalThis;
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { estimateDraftHtmlSize, WechatApiError, WechatClient, validateArticleForDraft } from "../src/core/wechat-api.ts";
+import {
+  DEFAULT_WECHAT_API_BASE,
+  estimateDraftHtmlSize,
+  normalizeWechatApiBaseUrl,
+  WECHAT_PROXY_TOKEN_HEADER,
+  WechatApiError,
+  WechatClient,
+  wechatApiHostLabel,
+  validateArticleForDraft,
+} from "../src/core/wechat-api.ts";
 
 const response = (value, status = 200) => ({ status, json: value, text: JSON.stringify(value), arrayBuffer: new ArrayBuffer(0), headers: {} });
 function transportWith(responses) {
@@ -262,4 +271,141 @@ test("public IP detection accepts real public addresses next to RFC 5737/6890 /2
     const client = new WechatClient({ appId: "wx-test", secret: "secret", transport: fake.transport });
     assert.equal(await client.detectPublicIp(), answer);
   }
+});
+
+test("normalizeWechatApiBaseUrl validates, normalizes and rejects unsafe proxy URLs", () => {
+  assert.equal(normalizeWechatApiBaseUrl(""), "");
+  assert.equal(normalizeWechatApiBaseUrl("   "), "");
+  assert.equal(normalizeWechatApiBaseUrl(DEFAULT_WECHAT_API_BASE), "");
+  assert.equal(normalizeWechatApiBaseUrl("https://api.weixin.qq.com/cgi-bin/"), "");
+  assert.equal(normalizeWechatApiBaseUrl("https://proxy.example.com/moliu-wx/"), "https://proxy.example.com/moliu-wx");
+  assert.equal(normalizeWechatApiBaseUrl("https://proxy.example.com/moliu-wx/cgi-bin/"), "https://proxy.example.com/moliu-wx");
+  assert.equal(normalizeWechatApiBaseUrl("http://localhost:8080/wx/"), "http://localhost:8080/wx");
+  assert.equal(normalizeWechatApiBaseUrl("http://127.0.0.1:8080/wx"), "http://127.0.0.1:8080/wx");
+  assert.equal(normalizeWechatApiBaseUrl("http://[::1]:8080/wx"), "http://[::1]:8080/wx");
+
+  assert.throws(() => normalizeWechatApiBaseUrl("not-a-url"), /格式无效/);
+  assert.throws(() => normalizeWechatApiBaseUrl("http://proxy.example.com/wx"), /https:\/\//);
+  assert.throws(() => normalizeWechatApiBaseUrl("https://user:pass@proxy.example.com/wx"), /用户名或密码/);
+  assert.throws(() => normalizeWechatApiBaseUrl("https://proxy.example.com/wx?foo=bar"), /查询参数或锚点/);
+  assert.throws(() => normalizeWechatApiBaseUrl("https://proxy.example.com/wx#hash"), /查询参数或锚点/);
+
+  assert.equal(wechatApiHostLabel(""), "api.weixin.qq.com");
+  assert.equal(wechatApiHostLabel("https://proxy.example.com/moliu-wx"), "proxy.example.com");
+});
+
+test("custom API base sends proxy token header only to the custom proxy and not in direct mode", async () => {
+  const proxied = transportWith([
+    { access_token: "PROXY_TOKEN", expires_in: 7200 },
+    { media_id: "DRAFT_ID" },
+  ]);
+  const proxyClient = new WechatClient({
+    appId: "wx-test",
+    secret: "secret",
+    apiBaseUrl: "https://proxy.example.com/moliu-wx/",
+    proxyToken: "my-proxy-secret",
+    transport: proxied.transport,
+  });
+  assert.equal(await proxyClient.createDraft(article()), "DRAFT_ID");
+  assert.match(proxied.calls[0].url, /^https:\/\/proxy\.example\.com\/moliu-wx\/cgi-bin\/token\?/);
+  assert.equal(proxied.calls[0].headers[WECHAT_PROXY_TOKEN_HEADER], "my-proxy-secret");
+  assert.match(proxied.calls[1].url, /^https:\/\/proxy\.example\.com\/moliu-wx\/cgi-bin\/draft\/add\?access_token=PROXY_TOKEN/);
+  assert.equal(proxied.calls[1].headers[WECHAT_PROXY_TOKEN_HEADER], "my-proxy-secret");
+
+  const direct = transportWith([{ access_token: "DIRECT_TOKEN", expires_in: 7200 }]);
+  const directClient = new WechatClient({
+    appId: "wx-test",
+    secret: "secret",
+    apiBaseUrl: "",
+    proxyToken: "should-not-be-sent",
+    transport: direct.transport,
+  });
+  await directClient.getAccessToken();
+  assert.match(direct.calls[0].url, /^https:\/\/api\.weixin\.qq\.com\/cgi-bin\/token\?/);
+  assert.equal(direct.calls[0].headers, undefined);
+});
+
+test("proxy HTTP 401/403/404 responses surface clear proxy errors", async () => {
+  for (const status of [401, 403]) {
+    const client = new WechatClient({
+      appId: "wx-test",
+      secret: "secret",
+      apiBaseUrl: "https://proxy.example.com/moliu-wx",
+      proxyToken: "wrong",
+      transport: async () => response({ error: "proxy_unauthorized" }, status),
+    });
+    await assert.rejects(client.getAccessToken(), (error) => {
+      assert.ok(error instanceof WechatApiError);
+      assert.match(error.message, /中转服务鉴权失败/);
+      assert.match(error.message, new RegExp(`HTTP ${status}`));
+      return true;
+    });
+  }
+  const notFound = new WechatClient({
+    appId: "wx-test",
+    secret: "secret",
+    apiBaseUrl: "https://proxy.example.com/moliu-wx",
+    proxyToken: "ok",
+    transport: async () => response({ error: "proxy_path_not_allowed" }, 404),
+  });
+  await assert.rejects(notFound.getAccessToken(), (error) => {
+    assert.ok(error instanceof WechatApiError);
+    assert.match(error.message, /中转地址路径无效/);
+    assert.match(error.message, /HTTP 404/);
+    return true;
+  });
+});
+
+test("transport errors redact the proxy token", async () => {
+  const client = new WechatClient({
+    appId: "wx-test",
+    secret: "super-secret",
+    apiBaseUrl: "https://proxy.example.com/moliu-wx",
+    proxyToken: "proxy-secret-value",
+    transport: async () => { throw new Error("failed header proxy-secret-value and super-secret"); },
+  });
+  await assert.rejects(client.getAccessToken(), (error) => {
+    assert.equal(error.message.includes("proxy-secret-value"), false);
+    assert.equal(error.message.includes("super-secret"), false);
+    assert.match(error.message, /\[proxy-token\]/);
+    assert.match(error.message, /\[secret\]/);
+    return true;
+  });
+});
+
+test("checkEgressIp handles proxy mode without querying local public IP services", async () => {
+  const rejected = transportWith([{ errcode: 40164, errmsg: "invalid ip 198.51.1.5, not in whitelist" }]);
+  const rejectedClient = new WechatClient({
+    appId: "wx-test",
+    secret: "secret",
+    apiBaseUrl: "https://proxy.example.com/moliu-wx",
+    proxyToken: "tok",
+    transport: rejected.transport,
+  });
+  assert.deepEqual(await rejectedClient.checkEgressIp(), {
+    ip: "198.51.1.5",
+    alreadyWhitelisted: false,
+    viaProxy: true,
+  });
+  assert.equal(rejected.calls.length, 1);
+
+  const allowed = transportWith([
+    { access_token: "T", expires_in: 7200 },
+    { access_token: "T", expires_in: 7200 },
+  ]);
+  const allowedClient = new WechatClient({
+    appId: "wx-test",
+    secret: "secret",
+    apiBaseUrl: "https://proxy.example.com/moliu-wx",
+    proxyToken: "tok",
+    transport: allowed.transport,
+  });
+  assert.deepEqual(await allowedClient.checkEgressIp(), {
+    ip: "",
+    alreadyWhitelisted: true,
+    viaProxy: true,
+  });
+  assert.equal(allowed.calls.length, 1);
+  await assert.rejects(allowedClient.detectPublicIp(), /中转服务器出口 IP 已在白名单中/);
+  assert.equal(allowed.calls.length, 2);
 });

@@ -4,11 +4,12 @@ import { EditorialWorkspaceView, WORKSPACE_VIEW_TYPE } from "./ui/workspace-view
 import { publisherThemes } from "./themes";
 import { newDraft, pruneCoverMedia, readDraft, readSettings, record, SaveQueue } from "./core/drafts";
 import { chooseFollowFile } from "./core/follow";
-import { WechatClient } from "./core/wechat-api";
+import { WechatClient, wechatApiHostLabel } from "./core/wechat-api";
 import { brandIconSvg, MOLIU_ICON } from "./ui/brand";
 import { WechatAccountModal } from "./ui/wechat-account-modal";
 
 export const WECHAT_SECRET_ID = "moliu-wechat-app-secret";
+export const WECHAT_PROXY_TOKEN_ID = "moliu-wechat-proxy-token";
 
 export default class EditorialPublisherPlugin extends Plugin {
   settings: PublisherSettings = { ...DEFAULT_SETTINGS };
@@ -18,12 +19,32 @@ export default class EditorialPublisherPlugin extends Plugin {
   private wechatClient: { key: string; client: WechatClient } | null = null;
   private sidebarInitialized = false;
   private unloaded = false;
+  private openModals = new Set<{ close(): void }>();
 
-  getWechatClient(appId: string, secret: string): WechatClient {
-    const trimmedId = appId.trim(), trimmedSecret = secret.trim();
-    const key = `${trimmedId}\u0000${trimmedSecret}`;
+  trackModal(modal: { close(): void }): () => void {
+    this.openModals.add(modal);
+    return () => { this.openModals.delete(modal); };
+  }
+
+  getWechatClient(
+    appId: string,
+    secret: string,
+    apiBaseUrl = this.settings.wechatApiBaseUrl,
+    proxyToken = this.getWechatProxyToken(),
+  ): WechatClient {
+    const trimmedId = appId.trim();
+    const trimmedSecret = secret.trim();
+    const trimmedBase = apiBaseUrl.trim();
+    const trimmedProxyToken = proxyToken.trim();
+    const key = `${trimmedId}\u0000${trimmedSecret}\u0000${trimmedBase}\u0000${trimmedProxyToken}`;
     if (this.wechatClient?.key === key) return this.wechatClient.client;
-    const client = new WechatClient({ appId: trimmedId, secret: trimmedSecret, transport: (request) => requestUrl(request) });
+    const client = new WechatClient({
+      appId: trimmedId,
+      secret: trimmedSecret,
+      apiBaseUrl: trimmedBase,
+      proxyToken: trimmedProxyToken,
+      transport: (request) => requestUrl(request),
+    });
     this.wechatClient = { key, client };
     return client;
   }
@@ -35,6 +56,7 @@ export default class EditorialPublisherPlugin extends Plugin {
     return this.drafts[path] ?? newDraft(this.settings);
   }
   persist(): Promise<void> {
+    if (this.unloaded) return Promise.resolve();
     const snapshot: unknown = JSON.parse(JSON.stringify({ ...this.settings, schemaVersion: 2, sidebarInitialized: this.sidebarInitialized, drafts: this.drafts }));
     return this.writes.write(() => this.saveData(snapshot));
   }
@@ -62,13 +84,28 @@ export default class EditorialPublisherPlugin extends Plugin {
     try { return this.app.secretStorage?.getSecret(WECHAT_SECRET_ID) ?? ""; }
     catch { return ""; }
   }
-  async saveWechatSettings(appId: string, accountId: string, secret?: string): Promise<void> {
-    if (secret !== undefined) {
+  getWechatProxyToken(): string {
+    try { return this.app.secretStorage?.getSecret(WECHAT_PROXY_TOKEN_ID) ?? ""; }
+    catch { return ""; }
+  }
+  async saveWechatSettings(
+    appId: string,
+    accountId: string,
+    secret?: string,
+    proxy?: { apiBaseUrl?: string; proxyToken?: string },
+  ): Promise<void> {
+    if (this.unloaded) throw new Error("插件已重新加载，请关闭当前窗口后重新打开再保存。");
+    if (secret !== undefined || proxy?.proxyToken !== undefined) {
       if (!this.app.secretStorage) throw new Error("当前 Obsidian 不支持 SecretStorage，请升级到 1.15 或更高版本。");
-      if (secret) this.app.secretStorage.setSecret(WECHAT_SECRET_ID, secret);
-      else this.app.secretStorage.setSecret(WECHAT_SECRET_ID, "");
+      if (secret !== undefined) this.app.secretStorage.setSecret(WECHAT_SECRET_ID, secret);
+      if (proxy?.proxyToken !== undefined) this.app.secretStorage.setSecret(WECHAT_PROXY_TOKEN_ID, proxy.proxyToken);
     }
-    this.settings = { ...this.settings, wechatAppId: appId.trim(), wechatAccountId: accountId.trim() };
+    this.settings = {
+      ...this.settings,
+      wechatAppId: appId.trim(),
+      wechatAccountId: accountId.trim(),
+      ...(proxy?.apiBaseUrl !== undefined ? { wechatApiBaseUrl: proxy.apiBaseUrl.trim() } : {}),
+    };
     this.clearWechatClient();
     await this.persist();
   }
@@ -84,7 +121,11 @@ export default class EditorialPublisherPlugin extends Plugin {
     await this.loadSettings();
     addIcon(MOLIU_ICON, brandIconSvg());
     this.register(() => removeIcon(MOLIU_ICON));
-    this.register(() => { this.unloaded = true; });
+    this.register(() => {
+      this.unloaded = true;
+      for (const modal of [...this.openModals]) modal.close();
+      this.openModals.clear();
+    });
     this.register(() => this.clearWechatClient());
     this.registerView(WORKSPACE_VIEW_TYPE, (leaf) => new EditorialWorkspaceView(leaf, this));
     this.addRibbonIcon(MOLIU_ICON, "打开墨流排版", () => void this.openSidebar().catch((error: unknown) => this.reportError(error)));
@@ -342,7 +383,7 @@ class EditorialSettingTab extends PluginSettingTab {
         { name: "默认页尾内容", visible: () => this.publisher.settings.footerEnabled, control: { type: "textarea", key: "footerText", defaultValue: "", placeholder: "填写自己的页尾文字" } },
       ] },
       { type: "group", heading: "微信草稿箱", items: [
-        { name: "账号与 AppSecret", desc: this.publisher.settings.wechatAppId ? `AppID ${this.publisher.settings.wechatAppId}${this.publisher.settings.wechatAccountId ? ` · ${this.publisher.settings.wechatAccountId}` : ""}` : "配置 AppID、公众号 ID 和 AppSecret；AppSecret 存入 Obsidian SecretStorage，不写入 data.json。", render: setting => { setting.addButton(button => button.setButtonText(this.publisher.settings.wechatAppId ? "修改配置" : "配置…").onClick(() => new WechatAccountModal(this.app, this.publisher, () => this.update()).open())); } },
+        { name: "账号与 AppSecret", desc: this.publisher.settings.wechatAppId ? `AppID ${this.publisher.settings.wechatAppId}${this.publisher.settings.wechatAccountId ? ` · ${this.publisher.settings.wechatAccountId}` : ""}${this.publisher.settings.wechatApiBaseUrl ? ` · 中转 ${wechatApiHostLabel(this.publisher.settings.wechatApiBaseUrl)}` : ""}` : "配置 AppID、公众号 ID 和 AppSecret；AppSecret 存入 Obsidian SecretStorage，不写入 data.json。", render: setting => { setting.addButton(button => button.setButtonText(this.publisher.settings.wechatAppId ? "修改配置" : "配置…").onClick(() => new WechatAccountModal(this.app, this.publisher, () => this.update()).open())); } },
         { name: "IP 白名单", desc: "公众号后台 → 设置与开发 → 基本配置 → IP 白名单。首次测试若提示 40164，按提示把公网 IP 加入白名单后再试。" },
         { name: "只保存草稿", desc: "草稿箱接口只创建/更新草稿，不会群发。正文、图片和封面会发送到微信服务器；图片转存仍需后台保存重开确认。" },
       ] },
