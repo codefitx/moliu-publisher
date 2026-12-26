@@ -5,6 +5,7 @@ export interface NormalizedWechatImage {
   bytes: Uint8Array;
   mime: string;
   transformed: boolean;
+  width?: number;
 }
 
 export const WECHAT_IMAGE_LIMIT = 1024 * 1024;
@@ -27,5 +28,6 @@ export async function normalizeWechatImage(
     bytes: result.bytes,
     mime: result.mime,
     transformed: result.transformed,
+    ...(result.width ? { width: result.width } : {}),
   };
 }

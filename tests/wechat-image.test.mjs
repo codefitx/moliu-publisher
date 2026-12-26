@@ -69,4 +69,5 @@ test("an oversized WebP cover falls back to JPEG under the cover limit", async (
   assert.ok(result.bytes.byteLength < WECHAT_COVER_LIMIT);
   assert.ok(mimes.includes("image/png"));
   assert.equal(mimes.at(-1), "image/jpeg");
+  assert.equal(result.width, 1800);
 });

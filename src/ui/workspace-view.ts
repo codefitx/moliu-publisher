@@ -145,7 +145,7 @@ export class EditorialWorkspaceView extends ItemView {
       this.articleFile = null; this.article = null; this.sourceEditor = null;
       this.sourceImageLinks = []; this.sourceBody = ""; this.sourceLineMap = []; this.sourceLineOffset = 0;
       this.undo = null; this.draft = newDraft(this.plugin.settings);
-      this.resetPreflight(); this.closePanel(false); this.clearPreviewError();
+      this.resetPreflight(); this.closePanel(false); this.clearPreviewError(); this.coverError?.hide();
       if (this.surface) { if (typeof this.surface.clear === "function") this.surface.clear(); else this.surface.frame.srcdoc = ""; }
       this.fileNameEl?.setText("选择一篇笔记"); this.fileNameEl?.setAttribute("title", "");
       this.statusEl?.setText(""); this.statusEl?.setAttribute("title", "");
@@ -266,6 +266,8 @@ export class EditorialWorkspaceView extends ItemView {
     this.resetPreflight();
     this.closePanel(false); this.syncFields(); this.updateActions();
     this.clearPreviewError();
+    this.coverError?.hide();
+    this.messageEl?.hide();
     if (this.surface) { if (typeof this.surface.clear === "function") this.surface.clear(); else this.surface.frame.srcdoc = ""; }
     this.fileNameEl?.setText(file.basename); this.fileNameEl?.setAttribute("title", file.path);
   }
@@ -560,9 +562,11 @@ export class EditorialWorkspaceView extends ItemView {
     this.statusEl?.setAttribute("title", "正在保存本篇排版");
     void this.plugin.saveArticleDraft(this.articleFile.path, this.draft).then(() => {
       if (!this.closed && version === this.savedVersion) {
+        const hadSaveError = this.draftSaveFailed;
         this.draftSaveFailed = false;
         this.statusEl?.setText("排版已保存");
         this.statusEl?.setAttribute("title", "本篇排版设置已保存到 Obsidian");
+        if (hadSaveError) this.messageEl?.hide();
         this.flushPendingExternalSync();
       }
     }).catch(() => {
@@ -903,7 +907,7 @@ export class EditorialWorkspaceView extends ItemView {
       author: this.draft.author,
       hasCover: Boolean(this.draft.coverPath),
       coverReady: Boolean(cover),
-      bodyTitleRepeated: Boolean(this.draft.showTitle && article.hasSourceTitle),
+      bodyTitleRepeated: Boolean(this.draft.showTitle && article.hasSourceTitle && this.draft.title.trim()),
     };
   }
   private schedulePreflight(): void {
@@ -1162,10 +1166,12 @@ export class EditorialWorkspaceView extends ItemView {
         onUpdateCurrentDraft: (merged) => { this.draft = merged; },
         onDraftPersistResult: (saved) => {
           if (this.closed || this.articleFile !== job.file) return;
+          const hadSaveError = this.draftSaveFailed;
           this.draftSaveFailed = !saved;
           if (saved) {
             this.statusEl?.setText("排版已保存");
             this.statusEl?.setAttribute("title", "本篇排版设置已保存到 Obsidian");
+            if (hadSaveError) this.messageEl?.hide();
           } else {
             this.statusEl?.setText("排版未保存");
             this.statusEl?.setAttribute("title", "排版保存失败，请重试");
@@ -1259,11 +1265,16 @@ export class EditorialWorkspaceView extends ItemView {
     const sourcePath = this.articleFile.path, spec = { title: this.draft.coverTitle, label: this.draft.label, number: this.draft.number, accountName: this.draft.account, legacyDecorations: this.draft.legacyDecorations };
     this.busy = true; this.updateActions(); this.coverError?.hide();
     try { const path = await generateCover(this.app, spec, sourcePath); await this.commitCover(sourcePath, path); new Notice("封面已生成并保存到附件。"); }
-    catch (error) { this.coverError?.setText(this.errorText(error)); this.coverError?.show(); new Notice(`封面生成失败：${this.errorText(error)}`); }
+    catch (error) {
+      if (!this.closed && this.articleFile?.path === sourcePath) {
+        this.coverError?.setText(this.errorText(error)); this.coverError?.show();
+      }
+      new Notice(`封面生成失败：${this.errorText(error)}`);
+    }
     finally { this.busy = false; this.updateActions(); }
   }
   private async importCover(): Promise<void> {
-    const file = this.coverInput?.files?.[0]; if (!file || this.busy || !this.articleFile) return;
+    const file = this.coverInput?.files?.[0]; if (!file || this.busy || this.closed || !this.articleFile) return;
     const sourcePath = this.articleFile.path; this.busy = true; this.updateActions(); this.coverError?.hide();
     try {
       if (file.size > 10 * 1024 * 1024) throw new Error("图片超过 10 MB，请换一张小一些的图片。");
@@ -1273,7 +1284,12 @@ export class EditorialWorkspaceView extends ItemView {
       finally { image.remove(); URL.revokeObjectURL(url); }
       const path = await saveImportedCover(this.app, file.name, await file.arrayBuffer(), sourcePath);
       await this.commitCover(sourcePath, path); new Notice("封面已导入并保存到附件。");
-    } catch (error) { this.coverError?.setText(this.errorText(error)); this.coverError?.show(); new Notice(`封面导入失败：${this.errorText(error)}`); }
+    } catch (error) {
+      if (!this.closed && this.articleFile?.path === sourcePath) {
+        this.coverError?.setText(this.errorText(error)); this.coverError?.show();
+      }
+      new Notice(`封面导入失败：${this.errorText(error)}`);
+    }
     finally { this.busy = false; if (this.coverInput) this.coverInput.value = ""; this.updateActions(); }
   }
   private expandPreview(): void {

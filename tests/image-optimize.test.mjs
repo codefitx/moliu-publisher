@@ -487,3 +487,65 @@ test("drawResized zeroes intermediate step canvases when a later drawImage throw
   assert.ok(canvases.length >= 2);
   assert.ok(canvases.every((c) => c.width === 0 && c.height === 0));
 });
+
+function makeJpegWithExif(width, height, orientation, littleEndian, totalBytes = 64) {
+  const bytes = new Uint8Array(Math.max(totalBytes, 64));
+  const view = new DataView(bytes.buffer);
+  let pos = 0;
+  bytes[pos++] = 0xff; bytes[pos++] = 0xd8; // SOI
+  bytes[pos++] = 0xff; bytes[pos++] = 0xe1; // APP1
+  const app1PayloadLen = 6 + 8 + 2 + 12 + 4; // Exif\0\0 + TIFF header + count + 1 entry + next IFD
+  view.setUint16(pos, app1PayloadLen + 2, false); pos += 2;
+  bytes.set([0x45, 0x78, 0x69, 0x66, 0x00, 0x00], pos); pos += 6; // Exif\0\0
+  const tiff = pos;
+  bytes.set(littleEndian ? [0x49, 0x49] : [0x4d, 0x4d], tiff);
+  view.setUint16(tiff + 2, 42, littleEndian);
+  view.setUint32(tiff + 4, 8, littleEndian);
+  const ifd = tiff + 8;
+  view.setUint16(ifd, 1, littleEndian);
+  view.setUint16(ifd + 2, 0x0112, littleEndian); // Orientation
+  view.setUint16(ifd + 4, 3, littleEndian); // SHORT
+  view.setUint32(ifd + 6, 1, littleEndian); // count = 1
+  view.setUint16(ifd + 10, orientation, littleEndian);
+  view.setUint32(ifd + 14, 0, littleEndian);
+  pos = tiff + 8 + 2 + 12 + 4;
+  bytes[pos++] = 0xff; bytes[pos++] = 0xc0; // SOF0
+  view.setUint16(pos, 17, false); pos += 2;
+  bytes[pos++] = 8;
+  view.setUint16(pos, height, false); pos += 2;
+  view.setUint16(pos, width, false); pos += 2;
+  return bytes;
+}
+
+test("readImageDimensions honors JPEG EXIF orientation 6 (II/MM) and optimizeImage does not skip rotated oversized JPEG", async () => {
+  assert.deepEqual(readImageDimensions(makeJpegWithExif(1000, 2000, 6, true), "image/jpeg"), { width: 2000, height: 1000 });
+  assert.deepEqual(readImageDimensions(makeJpegWithExif(1000, 2000, 6, false), "image/jpeg"), { width: 2000, height: 1000 });
+  assert.deepEqual(readImageDimensions(makeJpegWithExif(1000, 2000, 1, true), "image/jpeg"), { width: 1000, height: 2000 });
+
+  const rotated = makeJpegWithExif(1000, 2000, 6, true, 500 * 1024);
+  let decodeCalls = 0;
+  globalThis.createImageBitmap = async () => {
+    decodeCalls += 1;
+    // Browsers apply EXIF orientation when decoding ImageBitmap.
+    return { width: 2000, height: 1000, close() {} };
+  };
+  globalThis.createEl = () => ({
+    width: 0,
+    height: 0,
+    getContext: () => ({
+      imageSmoothingEnabled: true,
+      imageSmoothingQuality: "high",
+      drawImage() {},
+      clearRect() {},
+      fillRect() {},
+      fillStyle: "",
+    }),
+    toBlob(resolve, mime) {
+      resolve(new Blob([new Uint8Array(200 * 1024)], { type: mime }));
+    },
+  });
+  const res = await optimizeImage(rotated, "image/jpeg", { preset: "wechat-hd" });
+  assert.equal(decodeCalls, 1);
+  assert.equal(res.transformed, true);
+  assert.equal(res.width, 1440);
+});

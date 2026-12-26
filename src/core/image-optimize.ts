@@ -86,6 +86,7 @@ export function readImageDimensions(bytes: Uint8Array, mime: string): { width: n
   }
   if (type === "image/jpeg" || (bytes.byteLength >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8)) {
     let offset = 2;
+    let exifOrientation = 1;
     while (offset + 3 < bytes.byteLength) {
       if (bytes[offset] !== 0xff) break;
       while (offset < bytes.byteLength && bytes[offset] === 0xff) offset += 1;
@@ -96,10 +97,14 @@ export function readImageDimensions(bytes: Uint8Array, mime: string): { width: n
       if (offset + 1 >= bytes.byteLength) break;
       const segmentLength = view.getUint16(offset, false);
       if (segmentLength < 2 || offset + segmentLength > bytes.byteLength) break;
+      if (marker === 0xe1 && exifOrientation === 1) {
+        exifOrientation = readJpegExifOrientation(bytes, view, offset + 2, offset + segmentLength);
+      }
       if ((marker === 0xc0 || marker === 0xc1 || marker === 0xc2) && segmentLength >= 7) {
         const height = view.getUint16(offset + 3, false);
         const width = view.getUint16(offset + 5, false);
-        return width > 0 && height > 0 ? { width, height } : null;
+        if (width <= 0 || height <= 0) return null;
+        return exifOrientation >= 5 && exifOrientation <= 8 ? { width: height, height: width } : { width, height };
       }
       offset += segmentLength;
     }
@@ -175,6 +180,30 @@ function skipGifSubBlocks(bytes: Uint8Array, offset: number): number {
     cursor += size;
   }
   return bytes.byteLength;
+}
+
+function readJpegExifOrientation(bytes: Uint8Array, view: DataView, segStart: number, segEnd: number): number {
+  if (segEnd - segStart < 14 || ascii(bytes, segStart, 6) !== "Exif\0\0") return 1;
+  const tiff = segStart + 6;
+  const byteOrder = ascii(bytes, tiff, 2);
+  const little = byteOrder === "II" ? true : byteOrder === "MM" ? false : null;
+  if (little === null || view.getUint16(tiff + 2, little) !== 42) return 1;
+  const ifdOffset = view.getUint32(tiff + 4, little);
+  const ifd = tiff + ifdOffset;
+  if (ifd < tiff || ifd + 2 > segEnd) return 1;
+  const entryCount = view.getUint16(ifd, little);
+  for (let i = 0; i < entryCount; i += 1) {
+    const entry = ifd + 2 + i * 12;
+    if (entry + 12 > segEnd) break;
+    if (
+      view.getUint16(entry, little) === 0x0112
+      && view.getUint16(entry + 2, little) === 3
+      && view.getUint32(entry + 4, little) === 1
+    ) {
+      return view.getUint16(entry + 8, little);
+    }
+  }
+  return 1;
 }
 
 function ascii(bytes: Uint8Array, start: number, length: number): string {

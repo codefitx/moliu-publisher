@@ -118,7 +118,7 @@ export default class EditorialPublisherPlugin extends Plugin {
     };
     this.clearWechatClient();
     await this.persist({ throwOnUnloaded: true });
-    this.editorialSettingTab?.refreshIfOpen();
+    this.editorialSettingTab?.refreshIfOpen({ markSaved: true });
     this.notifySettingsChanged(false);
   }
   openSettings(id = this.manifest.id): void {
@@ -498,9 +498,10 @@ class EditorialSettingTab extends PluginSettingTab {
       el.addEventListener("focusout", this.handleFocusOut);
     }
   }
-  refreshIfOpen(): void {
+  refreshIfOpen(options: { markSaved?: boolean } = {}): void {
     // Suppress the unconditional settingTab.update() Obsidian runs right after onExternalSettingsChange().
     this.markExternalUpdateHandled();
+    if (options.markSaved) this.saved = true;
     if (!this.saved) return;
     const el = this.containerEl;
     if (!el?.isConnected || typeof super.update !== "function") {

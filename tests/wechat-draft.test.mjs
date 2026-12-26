@@ -364,3 +364,66 @@ test("already-prepared local images under 1 MB are not double-compressed when up
     globalThis.createImageBitmap = prevBitmap;
   }
 });
+
+test("draftDigest only matches the title in the top header lines", () => {
+  const plain = "第一段。\n第二段。\n第三段。\n小结标题\n第四段正文。";
+  assert.equal(draftDigest(plain, "小结标题"), "第一段。 第二段。 第三段。 小结标题 第四段正文。");
+  assert.equal(draftDigest("栏目\n小结标题\n作者\n正文。", "小结标题", "作者"), "正文。");
+});
+
+test("prepareDraft updates data-w for resized local images and transferred remote images", async () => {
+  const prevBitmap = globalThis.createImageBitmap;
+  const prevCreateEl = globalThis.createEl;
+  globalThis.createImageBitmap = async () => ({ width: 2400, height: 1200, close() {} });
+  globalThis.createEl = () => ({
+    width: 0,
+    height: 0,
+    getContext: () => ({
+      imageSmoothingEnabled: true,
+      imageSmoothingQuality: "high",
+      drawImage() {},
+      clearRect() {},
+      fillRect() {},
+      fillStyle: "",
+    }),
+    toBlob(resolve, mime) {
+      resolve(new Blob([new Uint8Array(64 * 1024)], { type: mime }));
+    },
+  });
+  try {
+    const big = new Uint8Array(1100 * 1024);
+    big.set([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x04, 0xb0, 0x09, 0x60], 0);
+    const localUrl = `data:image/jpeg;base64,${Buffer.from(big).toString("base64")}`;
+    const remoteUrl = "https://img.example.com/photo.jpg";
+    const remoteBytes = new Uint8Array(800 * 1024);
+    remoteBytes.set([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x04, 0xb0, 0x09, 0x60], 0);
+    const fake = client();
+    const cover = new Uint8Array(64);
+    cover.set([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x02, 0x58, 0x04, 0xb0], 0);
+    const prepared = await prepareDraft({
+      title: "标题",
+      author: "",
+      html: `<section><img src="${localUrl}" data-w="2400"><img src="${remoteUrl}"><img src="${remoteUrl}"></section>`,
+      plainText: "正文",
+      images: [
+        { number: 1, label: "本地大图", source: "a.jpg", kind: "local", dataUrl: localUrl },
+        { number: 2, label: "外链图", source: remoteUrl, kind: "remote" },
+        { number: 3, label: "外链图重复", source: remoteUrl, kind: "remote" },
+      ],
+      coverBytes: cover.buffer,
+      coverMime: "image/jpeg",
+      imageOptimization: "wechat-hd",
+      fetchRemoteImage: async () => ({ bytes: remoteBytes.buffer, mime: "image/jpeg" }),
+      client: fake,
+    });
+    const doc = new dom.window.DOMParser().parseFromString(prepared.article.content, "text/html");
+    const imgs = [...doc.querySelectorAll("img")];
+    assert.equal(imgs.length, 3);
+    assert.equal(imgs[0].getAttribute("data-w"), "1440");
+    assert.equal(imgs[1].getAttribute("data-w"), "1440");
+    assert.equal(imgs[2].getAttribute("data-w"), "1440");
+  } finally {
+    globalThis.createImageBitmap = prevBitmap;
+    globalThis.createEl = prevCreateEl;
+  }
+});

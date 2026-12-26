@@ -1259,3 +1259,70 @@ test('sendDraft WechatAccountModal callback ignores clear action so clearing sec
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(globalThis.__moliuModalOpens, 2);
 });
+
+test('saveDraft hides error banner on retry success, setArticleFile clears stale errors, and createCover error does not leak across notes', async () => {
+  const p = plugin();
+  const v = view(p);
+  let hiddenCalls = 0;
+  v.messageEl = {
+    hidden: false,
+    setText(t) { this.text = t; },
+    toggleClass() {},
+    show() { this.hidden = false; },
+    hide() { this.hidden = true; hiddenCalls += 1; },
+    createEl() { return { addEventListener() {} }; },
+  };
+  v.coverError = {
+    hidden: false,
+    setText(t) { this.text = t; },
+    show() { this.hidden = false; },
+    hide() { this.hidden = true; },
+  };
+  v.statusEl = { setText(t) { this.text = t; }, setAttribute() {} };
+  v.setArticleFile(A);
+  assert.equal(v.coverError.hidden, true);
+  assert.equal(v.messageEl.hidden, true);
+
+  // First save fails -> shows banner
+  p.saveArticleDraft = async () => { throw new Error('disk busy'); };
+  v.saveDraft();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(v.draftSaveFailed, true);
+  assert.equal(v.messageEl.hidden, false);
+
+  // Retry succeeds -> clears banner
+  p.saveArticleDraft = async (path, draft) => { p.drafts[path] = { ...draft }; };
+  v.saveDraft();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(v.draftSaveFailed, false);
+  assert.equal(v.messageEl.hidden, true);
+  assert.ok(hiddenCalls >= 2);
+
+  // createCover failure after switching note B must not leak coverError onto B
+  v.coverError.hidden = true;
+  v.coverError.text = '';
+  const origCreateBinary = v.app.vault.createBinary;
+  v.app.vault.createBinary = undefined;
+  v.app.fileManager = {
+    getAvailablePathForAttachment: async () => {
+      v.setArticleFile(B);
+      throw new Error('cover write failed on A');
+    },
+  };
+  await v.createCover();
+  v.app.vault.createBinary = origCreateBinary;
+  assert.equal(v.coverError.hidden, true);
+  assert.equal(v.coverError.text, '');
+});
+
+test('preflightInput clears bodyTitleRepeated when title is blank', () => {
+  const v = view(plugin());
+  v.setArticleFile(A);
+  v.draft.showTitle = true;
+  v.draft.title = '   ';
+  const input = v.preflightInput({ ...prepared(A), hasSourceTitle: true });
+  assert.equal(input.bodyTitleRepeated, false);
+  v.draft.title = '有效标题';
+  const inputWithTitle = v.preflightInput({ ...prepared(A), hasSourceTitle: true });
+  assert.equal(inputWithTitle.bodyTitleRepeated, true);
+});

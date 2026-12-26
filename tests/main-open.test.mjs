@@ -743,3 +743,16 @@ test("vault delete event preserves draft and coverPath when the same path alread
   assert.equal(h.plugin.drafts["post.md"], undefined);
   assert.equal(h.calls.saves, 2);
 });
+
+test("saveWechatSettings resets EditorialSettingTab.saved and refreshes open tab after prior failure", async () => {
+  const h = await host({
+    data: { sidebarInitialized: true, theme: "editorial", imageOptimization: "wechat-hd", wechatAppId: "wx-1" },
+  });
+  h.plugin.editorialSettingTab.saved = false;
+  h.plugin.editorialSettingTab.containerEl = { isConnected: true, ownerDocument: { activeElement: null } };
+  h.plugin.editorialSettingTab.updates = 0;
+
+  await h.plugin.saveWechatSettings("wx-2", "gh_2");
+  assert.equal(h.plugin.editorialSettingTab.saved, true);
+  assert.equal(h.plugin.editorialSettingTab.updates, 1);
+});

@@ -45,7 +45,8 @@ export interface DraftSaveSource {
 /** Derives a short digest from the first body text, skipping the header block. */
 export function draftDigest(plainText: string, title: string, author = ""): string {
   const lines = plainText.split("\n").map((line) => line.trim()).filter(Boolean);
-  const titleIndex = lines.findIndex((line) => line === title.trim());
+  const headerLimit = Math.min(lines.length, 3);
+  const titleIndex = lines.slice(0, headerLimit).findIndex((line) => line === title.trim());
   let bodyLines = titleIndex >= 0 ? lines.slice(titleIndex + 1) : lines;
   if (author.trim() && bodyLines[0] === author.trim()) bodyLines = bodyLines.slice(1);
   const body = bodyLines.join(" ").replace(/\s+/g, " ").trim();
@@ -109,14 +110,14 @@ export async function prepareDraft(source: DraftSource): Promise<DraftPrepared> 
   const dataSources = sources.filter((src) => /^data:image\//i.test(src));
   const remoteSources = sources.filter((src) => /^(?:https?:)?\/\//i.test(src) && hostname(src) !== "mmbiz.qpic.cn").map((src) => src.startsWith("//") ? `https:${src}` : src);
   const uploadTotal = new Set([...dataSources, ...remoteSources]).size;
-  const uploaded = new Map<string, string>();
+  const uploaded = new Map<string, { url: string; width?: number }>();
   let uploadedCount = 0, transformedCount = 0, remoteCount = 0;
   for (const image of images) {
     const src = image.getAttribute("src") || "";
     if (!src) throw new Error("正文中有空图片地址，请先在图片面板处理。");
     if (/^data:image\//i.test(src)) {
-      let url = uploaded.get(src);
-      if (!url) {
+      let entry = uploaded.get(src);
+      if (!entry) {
         source.onProgress?.(`正在处理并上传正文图片 ${uploadedCount + 1}/${uploadTotal}`);
         try {
           const decoded = decodeImageData(src);
@@ -128,14 +129,18 @@ export async function prepareDraft(source: DraftSource): Promise<DraftPrepared> 
               : (source.imageOptimization ?? "off");
           const normalized = await normalizeWechatImage(decoded.bytes, mime, undefined, effectivePreset);
           if (normalized.transformed) transformedCount += 1;
-          url = await source.client.uploadContentImage(normalized.bytes, normalized.mime);
-          uploaded.set(src, url);
+          const url = await source.client.uploadContentImage(normalized.bytes, normalized.mime);
+          entry = { url, width: normalized.width };
+          uploaded.set(src, entry);
           uploadedCount += 1;
         } catch (error) {
           throw imageUploadError(source.images, src, uploadedCount, uploadTotal, error);
         }
       }
-      image.setAttribute("src", url);
+      image.setAttribute("src", entry.url);
+      if (entry.width && Number.isFinite(entry.width) && entry.width > 0) {
+        image.setAttribute("data-w", String(entry.width));
+      }
       continue;
     }
     if (/^(?:https?:)?\/\//i.test(src)) {
@@ -147,22 +152,26 @@ export async function prepareDraft(source: DraftSource): Promise<DraftPrepared> 
       }
       if (!source.fetchRemoteImage) throw new Error("正文包含尚未启用转存的外链图片。");
       const remoteUrl = src.startsWith("//") ? `https:${src}` : src;
-      let url = uploaded.get(remoteUrl);
-      if (!url) {
+      let entry = uploaded.get(remoteUrl);
+      if (!entry) {
         source.onProgress?.(`正在转存并上传正文图片 ${uploadedCount + 1}/${uploadTotal}`);
         try {
           const remote = await source.fetchRemoteImage(remoteUrl);
           const normalized = await normalizeWechatImage(new Uint8Array(remote.bytes), remote.mime, undefined, source.imageOptimization ?? "off");
           if (normalized.transformed) transformedCount += 1;
-          url = await source.client.uploadContentImage(normalized.bytes, normalized.mime);
-          uploaded.set(remoteUrl, url);
+          const url = await source.client.uploadContentImage(normalized.bytes, normalized.mime);
+          entry = { url, width: normalized.width };
+          uploaded.set(remoteUrl, entry);
           uploadedCount += 1;
           remoteCount += 1;
         } catch (error) {
           throw imageUploadError(source.images, remoteUrl, uploadedCount, uploadTotal, error);
         }
       }
-      image.setAttribute("src", url);
+      image.setAttribute("src", entry.url);
+      if (entry.width && Number.isFinite(entry.width) && entry.width > 0) {
+        image.setAttribute("data-w", String(entry.width));
+      }
       continue;
     }
     throw new Error("正文包含无法上传的图片地址，请先保存到本地。");
