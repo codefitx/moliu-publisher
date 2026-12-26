@@ -709,3 +709,44 @@ test('showCover clears src when empty and restores cached image dimensions on sw
   assert.equal(src, cover.path);
   assert.equal(info, '1800 × 766 px · 已保存到附件');
 });
+
+test('hidden sidebar tab defers rendering until visible, while explicit copy still refreshes', async () => {
+  const calls = [];
+  globalThis.__moliuPrepare = async (_app, _settings, { file, content }) => {
+    calls.push({ path: file.path, content });
+    return { ...prepared(file), markdown: content };
+  };
+  let visible = false;
+  const v = view();
+  v.containerEl = { isShown: () => visible };
+
+  await v.setState({ file: A.path }, {});
+  v.followFile(B);
+  const editor = { getValue: () => 'unsaved B content' };
+  v.app.workspace.getLeavesOfType = () => [{ view: { file: B, editor } }];
+  v.app.workspace.trigger('editor-change', editor, { file: B });
+  assert.equal(v.articleFile, B);
+  assert.equal(pendingTimers(v), 0);
+  assert.equal(calls.length, 0);
+
+  // Switching to the tab flushes once; subsequent layout events do not re-render.
+  visible = true;
+  v.app.workspace.trigger('active-leaf-change');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, [{ path: B.path, content: 'unsaved B content' }]);
+  assert.equal(v.surface.frame.srcdoc, 'b:unsaved B content');
+
+  v.app.workspace.trigger('layout-change');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 1);
+
+  // Explicit copy still refreshes even while hidden.
+  visible = false;
+  const updatedEditor = { getValue: () => 'fresh while hidden' };
+  v.app.workspace.getLeavesOfType = () => [{ view: { file: B, editor: updatedEditor } }];
+  v.app.workspace.trigger('editor-change', updatedEditor, { file: B });
+  assert.equal(calls.length, 1);
+  await v.copyArticle();
+  assert.equal(calls.length, 2);
+  assert.deepEqual(v.copied, ['b:fresh while hidden']);
+});

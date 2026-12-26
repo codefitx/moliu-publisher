@@ -377,3 +377,19 @@ test("missing right sidebar on first enable fails quietly without marking sideba
   assert.equal(h.calls.saves, 0);
   assert.deepEqual(globalThis.__moliuNotices, []);
 });
+
+test("first enable detaches empty right-sidebar leaf if setViewState fails", async () => {
+  globalThis.__moliuNotices = [];
+  const h = await host({ data: null, layoutReady: false });
+  const originalGetRightLeaf = h.workspace.getRightLeaf;
+  h.workspace.getRightLeaf = (split) => {
+    const leaf = originalGetRightLeaf(split);
+    leaf.setViewState = async () => { throw new Error("view init failed"); };
+    return leaf;
+  };
+  await h.flushLayoutReady();
+  assert.equal(h.calls.rightLeaves, 1);
+  assert.equal(h.workspace.leaves.length, 0);
+  assert.equal(h.calls.saves, 0);
+  assert.deepEqual(globalThis.__moliuNotices, ["墨流操作失败：view init failed"]);
+});

@@ -87,6 +87,7 @@ export class EditorialWorkspaceView extends ItemView {
   private busy = false;
   private copying = false;
   private loading = false;
+  private needsRefresh = false;
   private refreshVersion = 0;
   private closed = false;
   private renderTimer: number | null = null;
@@ -130,6 +131,7 @@ export class EditorialWorkspaceView extends ItemView {
       this.cancelScheduledRender(); this.cancelSourceRefresh(); this.cancelPreflight();
       this.refreshVersion++; this.savedVersion++;
       this.loading = false;
+      this.needsRefresh = false;
       this.articleFile = null; this.article = null; this.sourceEditor = null;
       this.sourceImageLinks = []; this.sourceBody = ""; this.sourceLineMap = []; this.sourceLineOffset = 0;
       this.undo = null; this.draft = newDraft(this.plugin.settings);
@@ -163,7 +165,8 @@ export class EditorialWorkspaceView extends ItemView {
     this.setPreviewMode(saved.previewMode === "iphone" || saved.previewMode === "android" ? saved.previewMode : "web", false);
     await super.setState(state, result);
     if (path && !file) this.message("找不到这篇笔记。笔记可能已移动或删除，请选择其他笔记。", true);
-    else await this.refresh();
+    else if (this.isVisible()) await this.refresh();
+    else this.needsRefresh = true;
     if (this.followInput) this.followInput.checked = this.following;
   }
   setArticleFile(file: TFile | null): void {
@@ -182,7 +185,17 @@ export class EditorialWorkspaceView extends ItemView {
   }
   followFile(file: TFile): void {
     if (this.closed || !this.following || this.articleFile === file) return;
-    this.setArticleFile(file); void this.refresh();
+    this.setArticleFile(file);
+    if (this.isVisible()) void this.refresh();
+    else this.needsRefresh = true;
+  }
+  private isVisible(): boolean {
+    return typeof this.containerEl?.isShown === "function" ? this.containerEl.isShown() : true;
+  }
+  private flushPendingRefresh(): void {
+    if (this.closed || !this.needsRefresh || this.loading || !this.isVisible()) return;
+    this.needsRefresh = false;
+    void this.refresh();
   }
   async onOpen(): Promise<void> {
     this.metadataButtons = [];
@@ -250,7 +263,7 @@ export class EditorialWorkspaceView extends ItemView {
     this.draftButton = this.button(copyActions, "存草稿", () => void this.sendDraft(), "ml-draft-button");
     this.lastInertBlocked = null;
     const Observer = (shell.win as (Window & { ResizeObserver?: typeof ResizeObserver }) | undefined)?.ResizeObserver ?? ResizeObserver;
-    const observer = this.observer = new Observer(() => this.updatePanelInert()); observer.observe(shell);
+    const observer = this.observer = new Observer(() => { this.updatePanelInert(); this.flushPendingRefresh(); }); observer.observe(shell);
     this.syncFields(); this.setPreviewMode(this.previewMode, false); this.updateActions();
     this.watchSource();
     if (this.articleFile) await this.refresh();
@@ -272,6 +285,8 @@ export class EditorialWorkspaceView extends ItemView {
     this.registerEvent(this.app.metadataCache.on("changed", file => {
       if (file.path === this.articleFile?.path) this.scheduleSourceRefresh();
     }));
+    this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.flushPendingRefresh()));
+    this.registerEvent(this.app.workspace.on("layout-change", () => this.flushPendingRefresh()));
   }
   private sourceChanged(path: string): void {
     if (!this.articleFile) return;
@@ -285,6 +300,11 @@ export class EditorialWorkspaceView extends ItemView {
     if (this.closed || !this.articleFile) return;
     // Invalidate older async work immediately, including during the debounce.
     this.refreshVersion++; this.cancelSourceRefresh();
+    if (!this.isVisible()) {
+      this.loading = false; this.article = null; this.needsRefresh = true;
+      this.updateActions();
+      return;
+    }
     this.loading = true; this.clearPreviewError(); this.updateActions();
     this.sourceRefreshTimer = this.contentEl.win.setTimeout(() => {
       this.sourceRefreshTimer = null; void this.refresh();
@@ -479,6 +499,7 @@ export class EditorialWorkspaceView extends ItemView {
   }
   async refresh(): Promise<void> {
     if (this.closed) return;
+    this.needsRefresh = false;
     this.cancelScheduledRender(); this.cancelSourceRefresh();
     if (!this.articleFile) this.setArticleFile(this.app.workspace.getActiveFile());
     const file = this.articleFile, version = ++this.refreshVersion;
@@ -976,7 +997,7 @@ export class EditorialWorkspaceView extends ItemView {
     }
   }
   async onClose(): Promise<void> {
-    this.closed = true; this.refreshVersion++; this.savedVersion++; this.cancelPreflight(); this.cancelScheduledRender(); this.cancelSourceRefresh(); this.observer?.disconnect(); this.surface?.destroy(); this.article = null; this.contentEl.empty();
+    this.closed = true; this.needsRefresh = false; this.refreshVersion++; this.savedVersion++; this.cancelPreflight(); this.cancelScheduledRender(); this.cancelSourceRefresh(); this.observer?.disconnect(); this.surface?.destroy(); this.article = null; this.contentEl.empty();
   }
 }
 

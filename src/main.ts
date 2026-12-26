@@ -215,7 +215,12 @@ export default class EditorialPublisherPlugin extends Plugin {
     }
     const leaf = this.app.workspace.getRightLeaf(false);
     if (!leaf) return;
-    await leaf.setViewState({ type: WORKSPACE_VIEW_TYPE, state: {}, active: false });
+    try {
+      await leaf.setViewState({ type: WORKSPACE_VIEW_TYPE, state: {}, active: false });
+    } catch (error) {
+      leaf.detach();
+      throw error;
+    }
     if (this.unloaded) return;
     this.sidebarInitialized = true;
     await this.persist().catch(() => undefined);
