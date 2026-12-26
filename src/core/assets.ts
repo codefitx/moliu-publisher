@@ -17,6 +17,7 @@ function loadMermaid(): Promise<typeof import("mermaid")["default"]> {
     module.default.initialize({
       startOnLoad: false,
       securityLevel: "strict",
+      suppressErrorRendering: true,
       theme: "neutral",
       layout: "elk",
       deterministicIds: true,

@@ -76,7 +76,7 @@ export function createImageBundle(images: ArticleImage[], title: string): { byte
       } catch { reason = "图片未能导出，请从原文保存后补传。"; }
     }
     if (!name) pending++;
-    lines.push(`### 图片 ${image.number}：${image.label.replace(/[\r\n]/g, " ")}`, "", `来源：${readableImageSource(image)}`, "", name ? `补图文件：[${name}](${name})` : `未导出：${reason}`, "");
+    lines.push(`### 图片 ${image.number}：${image.label.replace(/[\r\n]/g, " ")}`, "", `来源：${readableImageSource(image)}`, "", name ? `补图文件：[${name}](<${name}>)` : `未导出：${reason}`, "");
   }
   lines.push(`已导出 ${exportedSources.size} 个图片文件；${pending} 处图片需要另行处理。`, "", "外链图片没有自动下载；请在原文中保存原图后上传。微信地址也仍需保存重开及手机预览确认。", "");
   files["补图清单.md"] = strToU8(lines.join("\n"));

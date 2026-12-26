@@ -21,7 +21,7 @@ const result = await build({
       ` };
       if (args.path === "mermaid") return { contents: `
         export default {
-          initialize() { globalThis.__moliuMermaidInitialize?.(); },
+          initialize(config) { globalThis.__moliuMermaidInitialize?.(config); },
           async render(id, code) {
             if (globalThis.__moliuMermaidRender) return globalThis.__moliuMermaidRender(id, code);
             return { svg: '<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>' };
@@ -219,8 +219,10 @@ test('Mermaid initialization failures are retryable and rendering errors are act
   const previousInitialize = globalThis.__moliuMermaidInitialize;
   const previousRender = globalThis.__moliuMermaidRender;
   let initializations = 0;
-  globalThis.__moliuMermaidInitialize = () => {
+  let lastInitConfig;
+  globalThis.__moliuMermaidInitialize = (config) => {
     initializations += 1;
+    lastInitConfig = config;
     if (initializations === 1) throw Error('temporary init failure');
   };
   globalThis.DOMParser = class {
@@ -233,6 +235,7 @@ test('Mermaid initialization failures are retryable and rendering errors are act
     await assert.rejects(prepareAssets(localApp, note, source), /Mermaid 初始化失败：temporary init failure/);
     const prepared = await prepareAssets(localApp, note, source);
     assert.equal(initializations, 2);
+    assert.equal(lastInitConfig?.suppressErrorRendering, true);
     assert.equal(prepared.images[0].dataUrl, 'data:image/png;base64,AQID');
     files.clear();
     globalThis.__moliuMermaidRender = async () => { throw Error('parse detail'); };

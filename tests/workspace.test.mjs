@@ -650,3 +650,62 @@ test('sendDraft proceeds during debounce loading and blocks re-entry while prepa
   assert.equal(globalThis.__moliuModalOpens, 1);
   assert.equal(v.preparingDraft, false);
 });
+
+test('narrow sidebar panel marks only the preview surface inert, keeping header and toolbar clickable', () => {
+  const v = view();
+  const header = { inert: false };
+  const toolbar = { inert: false };
+  const preview = { inert: false };
+  v.shell = {
+    clientWidth: 420,
+    querySelectorAll(selector) {
+      const result = [];
+      if (selector.includes('.ml-header')) result.push(header);
+      if (selector.includes('.ml-toolbar')) result.push(toolbar);
+      if (selector.includes('.ml-preview-surface')) result.push(preview);
+      return result;
+    },
+  };
+  v.panelMode = 'info';
+  v.updatePanelInert();
+  assert.equal(preview.inert, true);
+  assert.equal(header.inert, false);
+  assert.equal(toolbar.inert, false);
+
+  v.panelMode = null;
+  v.updatePanelInert();
+  assert.equal(preview.inert, false);
+});
+
+test('showCover clears src when empty and restores cached image dimensions on switch back', () => {
+  const v = view();
+  let src = '';
+  let info = '';
+  v.coverImage = {
+    complete: true,
+    naturalWidth: 1800,
+    naturalHeight: 766,
+    parentElement: { toggle() {} },
+    get src() { return src; },
+    set src(value) { src = value; },
+    removeAttribute(name) { if (name === 'src') src = ''; },
+  };
+  v.coverEmpty = { toggle() {} };
+  v.coverActions = { toggle() {} };
+  v.coverInfo = { setText(text) { info = text; } };
+
+  v.draft.coverPath = cover.path;
+  v.showCover();
+  assert.equal(src, cover.path);
+  assert.equal(info, '1800 × 766 px · 已保存到附件');
+
+  v.draft.coverPath = null;
+  v.showCover();
+  assert.equal(src, '');
+  assert.equal(info, '');
+
+  v.draft.coverPath = cover.path;
+  v.showCover();
+  assert.equal(src, cover.path);
+  assert.equal(info, '1800 × 766 px · 已保存到附件');
+});

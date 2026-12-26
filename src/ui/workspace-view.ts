@@ -6,6 +6,7 @@ import { saveImportedCover } from "../core/attachments";
 import { copyImageToClipboard, copyPlainText, copyRichText } from "../core/clipboard";
 import { remoteImageProblem } from "../core/wechat-draft";
 import { estimateDraftHtmlSize } from "../core/wechat-api";
+import { imageMime } from "../core/media";
 import { createImageBundle, handoffFilename, imageLocation, imageSummary } from "../core/image-handoff";
 import { generateCover } from "../core/cover";
 import { mergeIssues, preflightHash, runPreflight, summarize, type PreflightInput, type PreflightIssue, type PreflightReport } from "../core/preflight";
@@ -236,9 +237,8 @@ export class EditorialWorkspaceView extends ItemView {
     this.infoPanel = scroll.createDiv(); this.coverPanel = scroll.createDiv(); this.imagesPanel = scroll.createDiv(); this.preflightPanel = scroll.createDiv();
     this.buildInfo(this.infoPanel); this.buildCover(this.coverPanel); this.buildPreflight(this.preflightPanel);
     this.button(this.panel.createDiv({ cls: "ml-panel-bottom" }), "返回预览", () => this.closePanel());
-    this.panel.addEventListener("keydown", event => this.panelKeys(event));
+    shell.addEventListener("keydown", event => this.panelKeys(event));
     const footer = shell.createDiv({ cls: "ml-footer" });
-    footer.addEventListener("keydown", event => this.panelKeys(event));
     const footerStatus = footer.createDiv({ cls: "ml-footer-status" });
     this.imagesButton = this.button(footerStatus, "读取图片状态…", () => { if (this.imagesButton) this.openPanel("images", this.imagesButton); }, "ml-image-summary");
     this.imagesButton.dataset.panel = "images"; this.imagesButton.setAttribute("aria-expanded", "false");
@@ -415,18 +415,12 @@ export class EditorialWorkspaceView extends ItemView {
     const blocked = Boolean(this.panelMode && (this.shell?.clientWidth ?? 0) < 900);
     if (blocked === this.lastInertBlocked) return;
     this.lastInertBlocked = blocked;
-    this.shell?.querySelectorAll<HTMLElement>(".ml-header,.ml-toolbar,.ml-preview-surface").forEach(el => { el.inert = blocked; });
-    this.updateActions();
+    this.shell?.querySelectorAll<HTMLElement>(".ml-preview-surface").forEach(el => { el.inert = blocked; });
   }
   private panelKeys(event: KeyboardEvent): void {
-    if (!this.panelMode) return;
-    if (event.key === "Escape") { event.preventDefault(); this.closePanel(); }
-    if (event.key !== "Tab" || !this.panel || (this.shell?.clientWidth ?? 900) >= 900) return;
-    const nodes = [...this.panel.querySelectorAll<HTMLElement>("button:not(:disabled),input:not(:disabled),select:not(:disabled),summary"),
-      ...this.shell?.querySelectorAll<HTMLElement>(".ml-footer button:not(:disabled)") || []].filter(el => el.getClientRects().length);
-    const first = nodes[0], last = nodes.at(-1), active = this.contentEl.doc.activeElement;
-    if (event.shiftKey && active === first) { event.preventDefault(); last?.focus(); }
-    if (!event.shiftKey && active === last) { event.preventDefault(); first?.focus(); }
+    if (!this.panelMode || event.key !== "Escape") return;
+    event.preventDefault();
+    this.closePanel();
   }
   private syncFields(): void {
     for (const [input, value] of [[this.titleInput, this.draft.title], [this.authorInput, this.draft.author], [this.signatureInput, this.draft.bodySignature], [this.labelInput, this.draft.label], [this.numberInput, this.draft.number], [this.coverTitleInput, this.draft.coverTitle], [this.themeSelect, this.draft.theme]] as const) if (input) input.value = value;
@@ -855,7 +849,16 @@ export class EditorialWorkspaceView extends ItemView {
   private showCover(): void {
     const file = this.draft.coverPath ? this.app.vault.getFileByPath(this.draft.coverPath) : null;
     this.coverEmpty?.toggle(!file); this.coverActions?.toggle(Boolean(file)); this.coverImage?.parentElement?.toggle(Boolean(file));
-    if (this.coverImage && file) this.coverImage.src = this.app.vault.getResourcePath(file);
+    if (this.coverImage) {
+      if (file) {
+        this.coverImage.src = this.app.vault.getResourcePath(file);
+        if (this.coverImage.complete && this.coverImage.naturalWidth > 0) {
+          this.coverInfo?.setText(`${this.coverImage.naturalWidth} × ${this.coverImage.naturalHeight} px · 已保存到附件`);
+        }
+      } else {
+        this.coverImage.removeAttribute("src");
+      }
+    }
     if (!file) this.coverInfo?.setText(this.draft.coverPath ? "原封面文件不可用，请重新生成或导入。" : "");
   }
   private showCoverModal(): void {
@@ -871,7 +874,7 @@ export class EditorialWorkspaceView extends ItemView {
     if (!file) return;
     try {
       const bytes = await this.app.vault.readBinary(file);
-      const type = file.extension === "png" ? "image/png" : file.extension === "webp" ? "image/webp" : "image/jpeg";
+      const type = imageMime(file.path) || "image/jpeg";
       triggerBlobDownload(this.contentEl, new Blob([bytes], { type }), file.name);
     } catch (error) { new Notice(`封面保存失败：${this.errorText(error)}`); }
   }

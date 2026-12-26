@@ -35,3 +35,9 @@ test('export filenames stay within the ZIP images directory', () => {
   assert.ok(Object.keys(files).every(name => !name.includes('/../')));
   assert.equal(handoffFilename('../unsafe/name'), '-unsafe-name-补图材料.zip');
 });
+
+test('guide links wrap filenames with spaces and parentheses in angle brackets', () => {
+  const files = unzipSync(createImageBundle([{ ...local, label: 'architecture (v2)' }], 't').bytes);
+  const guide = strFromU8(files['补图清单.md']);
+  assert.ok(guide.includes('补图文件：[images/01-architecture (v2).png](<images/01-architecture (v2).png>)'));
+});
