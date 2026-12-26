@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, type ArticleDraft, type PublisherSettings } from "../types";
+import { DEFAULT_SETTINGS, type ArticleDraft, type ImageOptimizationPreset, type PublisherSettings } from "../types";
 import { getPublisherTheme } from "../themes";
 
 /** Upper bound for the per-account cover cache kept in data.json. */
@@ -12,6 +12,7 @@ export function readSettings(value: unknown): PublisherSettings {
     theme: getPublisherTheme(string(source.theme, "editorial")).id,
     showTitle: bool(source.showTitle, false), footerEnabled: bool(source.footerEnabled, false),
     footerText: string(source.footerText, ""),
+    imageOptimization: optimizationPreset(source.imageOptimization),
     wechatAppId: string(source.wechatAppId, ""), wechatAccountId: string(source.wechatAccountId, ""),
     wechatCoverMedia: coverMediaRecords(source.wechatCoverMedia),
   };
@@ -96,6 +97,9 @@ export function record(value: unknown): Record<string, unknown> {
 function string(value: unknown, fallback: string): string { return typeof value === "string" ? value : fallback; }
 function bool(value: unknown, fallback: boolean): boolean { return typeof value === "boolean" ? value : fallback; }
 function finite(value: unknown): number | null { return typeof value === "number" && Number.isFinite(value) ? value : null; }
+function optimizationPreset(value: unknown): ImageOptimizationPreset {
+  return value === "wechat-hd" || value === "compact" || value === "off" ? value : DEFAULT_SETTINGS.imageOptimization;
+}
 
 /** Serializes disk writes so rapid edits and settings changes cannot finish out of order. */
 export class SaveQueue {

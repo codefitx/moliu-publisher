@@ -108,3 +108,11 @@ test("remote draft media id survives reload and layout reset only with its accou
   assert.equal(reset.draftUpdatedAt, 123);
   assert.equal(newDraft(settings).draftMediaId, "");
 });
+
+test("imageOptimization validates allowed presets and defaults invalid values to wechat-hd", () => {
+  assert.equal(readSettings({}).imageOptimization, "wechat-hd");
+  assert.equal(readSettings({ imageOptimization: "compact" }).imageOptimization, "compact");
+  assert.equal(readSettings({ imageOptimization: "off" }).imageOptimization, "off");
+  assert.equal(readSettings({ imageOptimization: "ultra-bad" }).imageOptimization, "wechat-hd");
+  assert.equal(readSettings({ imageOptimization: 123 }).imageOptimization, "wechat-hd");
+});

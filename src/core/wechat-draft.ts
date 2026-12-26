@@ -1,4 +1,4 @@
-import type { ArticleImage } from "../types";
+import type { ArticleImage, ImageOptimizationPreset } from "../types";
 import { decodeImageData } from "./image-handoff";
 import { imageMime } from "./media";
 import { normalizeWechatImage, WECHAT_COVER_LIMIT } from "./wechat-image";
@@ -9,6 +9,7 @@ export interface DraftCoverSource {
   coverBytes: ArrayBuffer;
   coverMime: string;
   client: WechatClient;
+  imageOptimization?: ImageOptimizationPreset;
   onProgress?: (message: string) => void;
 }
 
@@ -120,7 +121,7 @@ export async function prepareDraft(source: DraftSource): Promise<DraftPrepared> 
         try {
           const decoded = decodeImageData(src);
           const mime = imageMime(`image.${decoded.extension}`) || "image/png";
-          const normalized = await normalizeWechatImage(decoded.bytes, mime);
+          const normalized = await normalizeWechatImage(decoded.bytes, mime, undefined, source.imageOptimization ?? "off");
           if (normalized.transformed) transformedCount += 1;
           url = await source.client.uploadContentImage(normalized.bytes, normalized.mime);
           uploaded.set(src, url);
@@ -146,7 +147,7 @@ export async function prepareDraft(source: DraftSource): Promise<DraftPrepared> 
         source.onProgress?.(`正在转存并上传正文图片 ${uploadedCount + 1}/${uploadTotal}`);
         try {
           const remote = await source.fetchRemoteImage(remoteUrl);
-          const normalized = await normalizeWechatImage(new Uint8Array(remote.bytes), remote.mime);
+          const normalized = await normalizeWechatImage(new Uint8Array(remote.bytes), remote.mime, undefined, source.imageOptimization ?? "off");
           if (normalized.transformed) transformedCount += 1;
           url = await source.client.uploadContentImage(normalized.bytes, normalized.mime);
           uploaded.set(remoteUrl, url);
@@ -172,7 +173,7 @@ export async function prepareDraft(source: DraftSource): Promise<DraftPrepared> 
     content,
     thumb_media_id: "pending",
   });
-  const cover = await normalizeDraftCover(source.coverBytes, source.coverMime);
+  const cover = await normalizeDraftCover(source.coverBytes, source.coverMime, source.imageOptimization ?? "off");
   let thumbMediaId = source.cachedCoverMediaId?.(cover.hash) || "";
   const coverReused = Boolean(thumbMediaId);
   source.onProgress?.(coverReused ? "正在复用已上传封面" : "正在上传封面");
@@ -193,7 +194,7 @@ export async function prepareDraft(source: DraftSource): Promise<DraftPrepared> 
 }
 
 export async function uploadDraftCover(source: DraftCoverSource): Promise<{ mediaId: string; hash: string }> {
-  const cover = await normalizeDraftCover(source.coverBytes, source.coverMime);
+  const cover = await normalizeDraftCover(source.coverBytes, source.coverMime, source.imageOptimization ?? "off");
   source.onProgress?.("正在重新上传封面");
   const mediaId = await source.client.uploadCover(cover.bytes, cover.mime);
   return { mediaId, hash: cover.hash };
@@ -247,8 +248,8 @@ export async function savePreparedDraft(source: DraftSaveSource): Promise<{ medi
   return create();
 }
 
-async function normalizeDraftCover(bytes: ArrayBuffer, mime: string): Promise<{ bytes: Uint8Array; mime: string; hash: string }> {
-  const cover = await normalizeWechatImage(new Uint8Array(bytes), mime, WECHAT_COVER_LIMIT);
+async function normalizeDraftCover(bytes: ArrayBuffer, mime: string, preset: ImageOptimizationPreset = "off"): Promise<{ bytes: Uint8Array; mime: string; hash: string }> {
+  const cover = await normalizeWechatImage(new Uint8Array(bytes), mime, WECHAT_COVER_LIMIT, preset);
   const cryptoApi = window.crypto;
   if (!cryptoApi?.subtle) return { ...cover, hash: "" };
   const digest = await cryptoApi.subtle.digest("SHA-256", new Uint8Array(cover.bytes).buffer);

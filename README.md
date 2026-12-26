@@ -25,7 +25,7 @@ Desktop only, requires **Obsidian 1.15.0+**. The plugin UI is currently in Simpl
   | **教程蓝** (Tutorial Blue) | Rule-framed headings, gridded tables | Technical guides |
 
 - **Code highlighting and Mermaid**: 25 built-in languages with preserved indentation and wrapped alignment. Bundles Mermaid 12.4.1 to turn flowcharts, sequence, class, and state diagrams into PNGs automatically.
-- **Images and covers**: Inlines local images and converts local SVGs to PNG. In **图片与补图** (Images), copy single images to upload manually or export a ZIP bundle with an ordered checklist (external URLs are skipped). Generate `1800×766` PNG covers (`|` for manual line breaks, up to 3 lines) or import PNG, JPEG, or WebP files (≤ 10 MB).
+- **Images and covers**: Inlines local images and converts local SVGs to PNG. Export paths (copy body, save draft, ZIP bundle) apply content-aware auto-compression without touching source files: already-optimal images pass through untouched, UI screenshots use palette PNG-8 quantization to keep text sharp, and photos resize to high-quality JPEG. An explicit **优化当前文章本地图片** command previews per-image savings and moves originals to trash. In **图片与补图** (Images), copy single images to upload manually or export a ZIP bundle with an ordered checklist (external URLs are skipped). Generate `1800×766` PNG covers (`|` for manual line breaks, up to 3 lines) or import PNG, JPEG, or WebP files (≤ 10 MB).
 - **Phone preview and local checks**: Preview at adaptive, iPhone, or Android widths with a zoomable modal. Local checks catch structure issues, narrow-screen overflow, dark-mode contrast, image problems, and unclosed HTML comments, with a jump back to the source line. **粘贴测试** (Paste check) verifies that styles survived the clipboard.
 - **Direct draft sync (optional, free)**: Enter your AppID, Account ID (`gh_...`), and AppSecret to save straight to the WeChat draft box. **Drafts only, never publishes.** Local and HTTPS external images are uploaded and compressed automatically (animated GIFs become static). Includes an egress IP lookup for the WeChat whitelist.
 
@@ -66,6 +66,7 @@ Generated covers and Mermaid PNGs follow Obsidian's **Settings → Files and lin
 | 在主编辑区打开墨流排版 | Open the panel in the main editor area |
 | 准备当前公众号文章 | Open the panel for the active note |
 | 生成本篇独立封面 | Generate an `1800×766` PNG cover |
+| 优化当前文章本地图片 | Preview and safely optimize local images referenced by the active note |
 | 复制当前公众号正文 | Copy inline-styled HTML body |
 | 粘贴测试 | Open the local paste check modal |
 | 保存到公众号草稿箱 | Save or update the active note as a draft |

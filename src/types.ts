@@ -7,6 +7,8 @@ export interface WechatCoverMediaRecord {
   usedAt: number;
 }
 
+export type ImageOptimizationPreset = "wechat-hd" | "compact" | "off";
+
 export interface PublisherSettings {
   accountName: string;
   authorName: string;
@@ -15,6 +17,7 @@ export interface PublisherSettings {
   showTitle: boolean;
   footerEnabled: boolean;
   footerText: string;
+  imageOptimization: ImageOptimizationPreset;
   wechatAppId: string;
   wechatAccountId: string;
   wechatCoverMedia: Record<string, WechatCoverMediaRecord>;
@@ -51,6 +54,13 @@ export interface ArticleImage {
   kind: "local" | "embedded" | "remote" | "wechat" | "temporary";
   dataUrl?: string;
   issue?: string;
+  originalBytes?: number;
+  optimizedBytes?: number;
+  width?: number;
+  height?: number;
+  originalWidth?: number;
+  originalHeight?: number;
+  optimized?: boolean;
 }
 
 export const DEFAULT_SETTINGS: PublisherSettings = {
@@ -61,6 +71,7 @@ export const DEFAULT_SETTINGS: PublisherSettings = {
   showTitle: false,
   footerEnabled: false,
   footerText: "",
+  imageOptimization: "wechat-hd",
   wechatAppId: "",
   wechatAccountId: "",
   wechatCoverMedia: {},

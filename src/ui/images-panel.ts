@@ -1,9 +1,11 @@
 import { Modal, type App } from "obsidian";
 import type { ArticleImage } from "../types";
 import { imageStatus, readableImageSource } from "../core/image-handoff";
+import { formatBytes } from "../core/local-image-optimize";
 
 export interface ImagesPanelActions {
   onDownloadBundle: () => void;
+  onOptimizeLocalImages?: () => void;
   onCopyImage: (image: ArticleImage) => void;
   onPreviewImage: (image: ArticleImage) => void;
 }
@@ -28,6 +30,21 @@ export function openImagePreviewModal(app: App, image: ArticleImage, onCopyImage
   modal.open();
 }
 
+function imageMetricsText(image: ArticleImage): string {
+  const parts: string[] = [];
+  if (image.width && image.height) parts.push(`${image.width} × ${image.height} px`);
+  const effectiveBytes = image.optimizedBytes ?? image.originalBytes;
+  if (effectiveBytes !== undefined) {
+    if (image.optimized && image.originalBytes !== undefined && effectiveBytes < image.originalBytes) {
+      const pct = Math.round(((image.originalBytes - effectiveBytes) / image.originalBytes) * 100);
+      parts.push(`${formatBytes(effectiveBytes)}（原 ${formatBytes(image.originalBytes)}，导出已省 ${pct}%）`);
+    } else {
+      parts.push(formatBytes(effectiveBytes));
+    }
+  }
+  return parts.join(" · ");
+}
+
 export function renderImagesPanel(panel: HTMLElement, images: ArticleImage[], actions: ImagesPanelActions): void {
   panel.empty();
   panel.createEl("p", {
@@ -38,14 +55,21 @@ export function renderImagesPanel(panel: HTMLElement, images: ArticleImage[], ac
     panel.createEl("p", { text: "当前正文没有图片。" });
     return;
   }
-  const bundleButton = panel.createEl("button", { text: "导出补图材料", cls: "ml-full-button", attr: { type: "button" } });
+  const topActions = panel.createDiv({ cls: "ml-image-actions-top" });
+  const bundleButton = topActions.createEl("button", { text: "导出补图材料", cls: "ml-full-button", attr: { type: "button" } });
   bundleButton.addEventListener("click", actions.onDownloadBundle);
-  panel.createEl("p", { cls: "ml-hint", text: "包含已读取图片与逐张清单，解压后可用于后台补图。补图包不下载外链；未导出项会列在清单中。" });
+  if (actions.onOptimizeLocalImages) {
+    const optimizeButton = topActions.createEl("button", { text: "优化本地原图…", cls: "ml-full-button", attr: { type: "button" } });
+    optimizeButton.addEventListener("click", actions.onOptimizeLocalImages);
+  }
+  panel.createEl("p", { cls: "ml-hint", text: "包含已读取图片与逐张清单，解压后可用于后台补图。补图包不下载外链；未导出项会列在清单中。导出时已按设置自动优化图片，不会改动原文件。" });
   const list = panel.createEl("ol", { cls: "ml-image-list" });
   for (const image of images) {
     const row = list.createEl("li");
     row.createEl("strong", { text: `图片 ${image.number} · ${image.label}` });
     row.createEl("p", { cls: image.issue ? "ml-image-issue" : "ml-image-state", text: imageStatus(image) });
+    const metrics = imageMetricsText(image);
+    if (metrics) row.createEl("p", { cls: "ml-hint", text: metrics });
     row.createEl("p", { cls: "ml-image-source", text: readableImageSource(image) });
     if (image.dataUrl) {
       const bar = row.createDiv({ cls: "ml-image-actions" });

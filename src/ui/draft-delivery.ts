@@ -73,6 +73,7 @@ export async function executeDraftSave(options: DraftSaveOptions): Promise<void>
       client,
       cachedCoverMediaId: (hash) => plugin.getWechatCoverMediaId(appId, hash),
       fetchRemoteImage: (url) => fetchRemoteImage(url, (request) => requestUrl(request)),
+      imageOptimization: plugin.settings?.imageOptimization,
       onProgress: progress,
     });
     if (!prepared.coverReused && prepared.coverHash && prepared.coverMediaId) {
@@ -86,7 +87,7 @@ export async function executeDraftSave(options: DraftSaveOptions): Promise<void>
       createNew,
       prepared,
       refreshCover: async () => {
-        const refreshed = await uploadDraftCover({ coverBytes, coverMime, client, onProgress: progress });
+        const refreshed = await uploadDraftCover({ coverBytes, coverMime, client, imageOptimization: plugin.settings?.imageOptimization, onProgress: progress });
         if (refreshed.hash && refreshed.mediaId) {
           plugin.cacheWechatCoverMedia(appId, refreshed.hash, refreshed.mediaId);
           await plugin.persist().catch(() => undefined);

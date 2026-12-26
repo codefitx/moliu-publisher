@@ -414,9 +414,48 @@ function checkImages(images: ArticleImage[], issues: PreflightIssue[]): void {
   if (wechat.length) {
     push(issues, { id: "images:wechat", group: "images", severity: "info", title: `${wechat.length} 张图片已是微信地址`, detail: "仍需粘贴、保存重开后确认可用。", action: "images" });
   }
-  const local = images.filter((image) => (image.kind === "local" || image.kind === "embedded") && !image.issue).length;
+  const localImages = images.filter((image) => (image.kind === "local" || image.kind === "embedded") && !image.issue);
+  const local = localImages.length;
   if (local) {
-    push(issues, { id: "images:local", group: "images", severity: "info", title: `${local} 张本地图片已内嵌`, detail: "复制成功不等于微信已保存图片；粘贴后请在后台确认，缺图时用补图材料。", action: "images" });
+    const optimized = localImages.filter((image) => image.optimized && image.originalBytes && image.optimizedBytes !== undefined && image.optimizedBytes < image.originalBytes);
+    const savedBefore = optimized.reduce((sum, image) => sum + (image.originalBytes ?? 0), 0);
+    const savedAfter = optimized.reduce((sum, image) => sum + (image.optimizedBytes ?? 0), 0);
+    const savedPct = savedBefore > 0 ? Math.round(((savedBefore - savedAfter) / savedBefore) * 100) : 0;
+    const optNote = optimized.length ? `其中 ${optimized.length} 张导出已自动优化（节省 ${savedPct}%）。` : "";
+    push(issues, { id: "images:local", group: "images", severity: "info", title: `${local} 张本地图片已内嵌`, detail: `${optNote}复制成功不等于微信已保存图片；粘贴后请在后台确认，缺图时用补图材料。`, action: "images" });
+  }
+  const oversize = localImages.filter((image) => (image.optimizedBytes ?? image.originalBytes ?? 0) >= 1024 * 1024);
+  if (oversize.length) {
+    push(issues, {
+      id: "images:oversize",
+      group: "images",
+      severity: "warn",
+      title: `${oversize.length} 张图片仍超过 1 MB`,
+      detail: `${oversize.slice(0, 3).map((image) => `图片 ${image.number}`).join("、")}${oversize.length > 3 ? " 等" : ""} 体积较大，可能拖慢粘贴并触发微信强压。可在设置中开启「导出图片压缩」或使用「优化本地原图」。`,
+      action: "images",
+    });
+  }
+  const ultrawide = localImages.filter((image) => (image.width ?? image.originalWidth ?? 0) > 2000);
+  if (ultrawide.length) {
+    push(issues, {
+      id: "images:ultrawide",
+      group: "images",
+      severity: "info",
+      title: `${ultrawide.length} 张图片宽度超过 2000 px`,
+      detail: "超宽原图上传后可能触发微信服务端二次重采样而变糊，建议限宽到 1080–1440 px。",
+      action: "images",
+    });
+  }
+  const totalBytes = localImages.reduce((sum, image) => sum + (image.optimizedBytes ?? image.originalBytes ?? 0), 0);
+  if (totalBytes > 10 * 1024 * 1024) {
+    push(issues, {
+      id: "images:clipboard-heavy",
+      group: "images",
+      severity: "warn",
+      title: `正文图片总计约 ${(totalBytes / (1024 * 1024)).toFixed(1)} MB`,
+      detail: "剪贴板 Base64 HTML 体积会进一步膨胀，粘贴进公众号后台可能变慢或丢图。建议开启导出压缩或先优化本地原图。",
+      action: "images",
+    });
   }
   if (images.length > 20) {
     push(issues, { id: "images:many", group: "images", severity: "info", title: `正文有 ${images.length} 张图片`, detail: "图片较多时，后台确认和补传成本会明显上升。", action: "images" });

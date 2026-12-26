@@ -144,6 +144,17 @@ export default class EditorialPublisherPlugin extends Plugin {
       },
     });
     this.addCommand({
+      id: "optimize-local-images",
+      name: "优化当前文章本地图片",
+      checkCallback: (checking) => {
+        if (!this.hasActiveMarkdownFile()) return false;
+        if (!checking) {
+          void this.activateView().then((view) => view.optimizeLocalImages()).catch((error: unknown) => this.reportError(error));
+        }
+        return true;
+      },
+    });
+    this.addCommand({
       id: "configure-wechat",
       name: "配置微信草稿箱",
       callback: () => new WechatAccountModal(this.app, this).open(),
@@ -306,6 +317,11 @@ class EditorialSettingTab extends PluginSettingTab {
     try { await this.publisher.persist(); this.saved = true; }
     catch (error) { this.saved = false; new Notice("设置未保存，请重试。"); throw error; }
     finally { if (key === "footerEnabled" || !this.saved) { this.update(); } }
+    if (key === "imageOptimization") {
+      for (const leaf of this.app.workspace.getLeavesOfType(WORKSPACE_VIEW_TYPE)) {
+        if (leaf.view instanceof EditorialWorkspaceView) void leaf.view.refresh();
+      }
+    }
   }
   getSettingDefinitions(): SettingDefinitionItem[] {
     return [
@@ -317,6 +333,7 @@ class EditorialSettingTab extends PluginSettingTab {
       ] },
       { type: "group", heading: "默认排版", items: [
         { name: "默认排版主题", desc: "新建排版时使用，可在排版面板切换。", control: { type: "dropdown", key: "theme", defaultValue: "editorial", options: Object.fromEntries(publisherThemes.map(t => [t.id, `${t.name} · ${t.description}`])) } },
+        { name: "导出图片压缩", desc: "复制正文、存草稿与导出补图时自动生效，不改动原文件。已达标图片自动跳过，截图优先保文字锐度。", control: { type: "dropdown", key: "imageOptimization", defaultValue: "wechat-hd", options: { "wechat-hd": "微信清晰（宽 ≤ 1440 px，推荐）", compact: "紧凑省流（宽 ≤ 1080 px）", off: "原图不压缩" } } },
       ] },
       { type: "group", heading: "默认正文装饰（可选）", items: [
         { name: "默认栏目", desc: "添加在正文开头，也用于生成封面。留空不显示。", control: { type: "text", key: "defaultLabel", placeholder: "留空不显示", defaultValue: "" } },

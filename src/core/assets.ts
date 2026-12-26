@@ -3,7 +3,8 @@ import { contentHash, slugify, svgToPng } from "./cover";
 import { imageKind, imageMime } from "./media";
 import { findMermaidBlocks, imageReferences, type MermaidBlock } from "./markdown";
 import { decodeImageData, imageLocation } from "./image-handoff";
-import type { ArticleImage } from "../types";
+import { optimizeImage } from "./image-optimize";
+import type { ArticleImage, ImageOptimizationPreset } from "../types";
 
 export { findMermaidBlocks, type MermaidBlock } from "./markdown";
 
@@ -41,62 +42,94 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-async function fileToDataUrl(app: App, file: TFile): Promise<string> {
+interface EncodedAsset {
+  dataUrl: string;
+  size: number;
+  originalBytes?: number;
+  optimizedBytes?: number;
+  width?: number;
+  height?: number;
+  originalWidth?: number;
+  originalHeight?: number;
+  optimized?: boolean;
+}
+
+async function fileToEncodedAsset(app: App, file: TFile, preset: ImageOptimizationPreset): Promise<EncodedAsset> {
   const mime = imageMime(file.path);
   if (!mime) throw new Error(`不支持的图片格式：${file.path}`);
-  const bytes = new Uint8Array(await app.vault.readBinary(file));
-  return `data:${mime};base64,${bytesToBase64(bytes)}`;
+  const rawBytes = new Uint8Array(await app.vault.readBinary(file));
+  const result = await optimizeImage(rawBytes, mime, { preset, allowAnimatedGif: true });
+  return {
+    dataUrl: `data:${result.mime};base64,${bytesToBase64(result.bytes)}`,
+    size: 0,
+    originalBytes: result.originalBytes,
+    optimizedBytes: result.optimizedBytes,
+    width: result.width,
+    height: result.height,
+    originalWidth: result.originalWidth,
+    originalHeight: result.originalHeight,
+    optimized: result.transformed,
+  };
 }
 
 const IMAGE_CACHE_LIMIT = 48 * 1024 * 1024;
-const imageCaches = new WeakMap<App, Map<string, { dataUrl: string; size: number }>>();
+const imageCaches = new WeakMap<App, Map<string, EncodedAsset>>();
 
 /**
  * Preparing an article runs again on every edit, so an unchanged image (same
- * path, modification time and size) is read and encoded only once per vault.
- * Failures are never cached and entries without modification details are not kept.
+ * path, modification time, size, and optimization preset) is read and encoded
+ * only once per vault. Failures are never cached.
  */
-async function cachedDataUrl(app: App, file: TFile, build: () => Promise<string>): Promise<string> {
+async function cachedEncodedAsset(app: App, file: TFile, preset: ImageOptimizationPreset, build: () => Promise<EncodedAsset>): Promise<EncodedAsset> {
   const stat = file.stat as Partial<TFile["stat"]> | undefined;
-  const key = Number.isFinite(stat?.mtime) ? `${file.path}:${stat?.mtime}:${stat?.size}` : "";
+  const key = Number.isFinite(stat?.mtime) ? `${file.path}:${stat?.mtime}:${stat?.size}:${preset}` : "";
   let cache = imageCaches.get(app);
   if (!cache) { cache = new Map(); imageCaches.set(app, cache); }
   const hit = key ? cache.get(key) : undefined;
   if (hit) {
     // Re-insert so Map order tracks how recently an entry was used.
     cache.delete(key); cache.set(key, hit);
-    return hit.dataUrl;
+    return hit;
   }
-  const dataUrl = await build();
+  const built = await build();
+  const entry: EncodedAsset = { ...built, size: built.dataUrl.length };
   if (key) {
-    cache.set(key, { dataUrl, size: dataUrl.length });
+    cache.set(key, entry);
     let total = 0;
-    for (const entry of cache.values()) total += entry.size;
-    for (const [oldest, entry] of cache) {
+    for (const item of cache.values()) total += item.size;
+    for (const [oldest, item] of cache) {
       if (total <= IMAGE_CACHE_LIMIT) break;
-      cache.delete(oldest); total -= entry.size;
+      cache.delete(oldest); total -= item.size;
     }
   }
-  return dataUrl;
+  return entry;
 }
 
 /** WeChat removes SVG support, so rasterize local SVGs before inlining. */
-async function svgToDataUrl(app: App, file: TFile): Promise<string> {
+async function svgToEncodedAsset(app: App, file: TFile): Promise<EncodedAsset> {
   try {
     const svg = await app.vault.cachedRead(file);
     const { width, height } = diagramDimensions(svg);
-    const png = await svgToPng(svg, width, height);
-    return `data:image/png;base64,${bytesToBase64(new Uint8Array(png))}`;
+    const png = new Uint8Array(await svgToPng(svg, width, height));
+    return {
+      dataUrl: `data:image/png;base64,${bytesToBase64(png)}`,
+      size: 0,
+      originalBytes: png.byteLength,
+      optimizedBytes: png.byteLength,
+      width,
+      height,
+      optimized: false,
+    };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     throw new Error(`无法转换 SVG 图片 ${file.path}：${reason}`);
   }
 }
 
-async function localImageDataUrl(app: App, file: TFile): Promise<string | null> {
+async function localImageAsset(app: App, file: TFile, preset: ImageOptimizationPreset): Promise<EncodedAsset | null> {
   const kind = imageKind(file.path);
   if (!kind) return null;
-  return cachedDataUrl(app, file, () => kind === "svg" ? svgToDataUrl(app, file) : fileToDataUrl(app, file));
+  return cachedEncodedAsset(app, file, preset, () => kind === "svg" ? svgToEncodedAsset(app, file) : fileToEncodedAsset(app, file, preset));
 }
 
 function svgLength(value: string | null, fallback: number): number {
@@ -161,9 +194,9 @@ async function writeMermaidDiagram(app: App, file: TFile, block: MermaidBlock, f
   return path;
 }
 
-async function renderMermaids(app: App, file: TFile, content: string): Promise<{ content: string; assets: string[]; mermaidData: Map<string, string> }> {
+async function renderMermaids(app: App, file: TFile, content: string): Promise<{ content: string; assets: string[]; mermaidData: Map<string, EncodedAsset> }> {
   const blocks = findMermaidBlocks(content);
-  const mermaidData = new Map<string, string>();
+  const mermaidData = new Map<string, EncodedAsset>();
   if (!blocks.length) return { content, assets: [], mermaidData };
   const folder = await attachmentFolder(app, file.path);
   const assets: string[] = [];
@@ -176,9 +209,9 @@ async function renderMermaids(app: App, file: TFile, content: string): Promise<{
       throw new Error(`无法读取生成的 Mermaid 图片：${path}`);
     }
     if (!assets.includes(path)) assets.push(path);
-    const dataUrl = (await localImageDataUrl(app, diagramFile)) ?? await fileToDataUrl(app, diagramFile);
+    const asset = (await localImageAsset(app, diagramFile, "off")) ?? await fileToEncodedAsset(app, diagramFile, "off");
     const placeholder = `moliu-mermaid:${index}`;
-    mermaidData.set(placeholder, dataUrl);
+    mermaidData.set(placeholder, asset);
     markdown += content.slice(cursor, block.start) + `${block.prefix}![Mermaid 图表](${placeholder})${block.full.endsWith("\n") ? "\n" : ""}`;
     cursor = block.end;
   }
@@ -190,16 +223,36 @@ function decodeLinkPath(source: string): string {
   try { return decodeURIComponent(raw); } catch { return raw; }
 }
 
-export async function prepareAssets(app: App, file: TFile, content: string): Promise<{ content: string; assets: string[]; images: ArticleImage[]; imageSources: Record<string, string> }> {
+export async function prepareAssets(
+  app: App,
+  file: TFile,
+  content: string,
+  options: { imageOptimization?: ImageOptimizationPreset } = {},
+): Promise<{ content: string; assets: string[]; images: ArticleImage[]; imageSources: Record<string, string> }> {
+  // Default to "off" when omitted so callers/tests that don't specify a preset stay byte-exact.
+  const preset: ImageOptimizationPreset = options.imageOptimization ?? "off";
   const rendered = await renderMermaids(app, file, content);
   const images: ArticleImage[] = [];
   const imageSources: Record<string, string> = Object.create(null) as Record<string, string>;
-  const loaded = new Map<string, Pick<ArticleImage, "dataUrl" | "issue" | "source">>();
+  const loaded = new Map<string, Partial<ArticleImage>>();
   for (const ref of imageReferences(rendered.content)) {
-    const mermaidUrl = rendered.mermaidData.get(ref.source);
-    if (mermaidUrl) {
-      const image: ArticleImage = { number: images.length + 1, label: ref.label || `图片 ${images.length + 1}`, source: mermaidUrl, kind: "embedded", dataUrl: mermaidUrl };
-      imageSources[ref.source] = mermaidUrl;
+    const mermaidAsset = rendered.mermaidData.get(ref.source);
+    if (mermaidAsset) {
+      const image: ArticleImage = {
+        number: images.length + 1,
+        label: ref.label || `图片 ${images.length + 1}`,
+        source: mermaidAsset.dataUrl,
+        kind: "embedded",
+        dataUrl: mermaidAsset.dataUrl,
+        originalBytes: mermaidAsset.originalBytes,
+        optimizedBytes: mermaidAsset.optimizedBytes,
+        width: mermaidAsset.width,
+        height: mermaidAsset.height,
+        originalWidth: mermaidAsset.originalWidth,
+        originalHeight: mermaidAsset.originalHeight,
+        optimized: mermaidAsset.optimized,
+      };
+      imageSources[ref.source] = mermaidAsset.dataUrl;
       images.push(image);
       continue;
     }
@@ -219,15 +272,33 @@ export async function prepareAssets(app: App, file: TFile, content: string): Pro
           const target = app.metadataCache.getFirstLinkpathDest(link, file.path);
           if (!target) throw new Error("找不到本地图片，请检查路径或补传原图。");
           image.source = target.path;
-          const dataUrl = await localImageDataUrl(app, target);
-          if (!dataUrl) throw new Error("暂不支持此图片格式，请转换为 PNG 或 JPEG。");
-          image.dataUrl = dataUrl;
+          const asset = await localImageAsset(app, target, preset);
+          if (!asset) throw new Error("暂不支持此图片格式，请转换为 PNG 或 JPEG。");
+          image.dataUrl = asset.dataUrl;
+          image.originalBytes = asset.originalBytes;
+          image.optimizedBytes = asset.optimizedBytes;
+          image.width = asset.width;
+          image.height = asset.height;
+          image.originalWidth = asset.originalWidth;
+          image.originalHeight = asset.originalHeight;
+          image.optimized = asset.optimized;
         } else if (kind === "embedded") {
           decodeImageData(ref.source);
           image.dataUrl = ref.source;
         } else if (kind === "temporary") throw new Error("临时图片地址无法导出或上传，请保存原图后补传。");
       } catch (error) { image.issue = error instanceof Error ? error.message : "图片读取失败，请重新选择。"; }
-      loaded.set(ref.source, { source: image.source, dataUrl: image.dataUrl, issue: image.issue });
+      loaded.set(ref.source, {
+        source: image.source,
+        dataUrl: image.dataUrl,
+        issue: image.issue,
+        originalBytes: image.originalBytes,
+        optimizedBytes: image.optimizedBytes,
+        width: image.width,
+        height: image.height,
+        originalWidth: image.originalWidth,
+        originalHeight: image.originalHeight,
+        optimized: image.optimized,
+      });
     }
     if (image.dataUrl || image.issue || ref.wiki) imageSources[ref.source] = image.issue ? "" : image.dataUrl || ref.source;
     images.push(image);

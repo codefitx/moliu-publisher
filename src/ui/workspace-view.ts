@@ -8,6 +8,7 @@ import { remoteImageProblem } from "../core/wechat-draft";
 import { estimateDraftHtmlSize } from "../core/wechat-api";
 import { imageMime } from "../core/media";
 import { createImageBundle, handoffFilename, imageLocation, imageSummary } from "../core/image-handoff";
+import { applyLocalImageOptimization, formatBytes, planLocalImageOptimization, type LocalImagePlanItem } from "../core/local-image-optimize";
 import { generateCover } from "../core/cover";
 import { mergeIssues, preflightHash, runPreflight, summarize, type PreflightInput, type PreflightIssue, type PreflightReport } from "../core/preflight";
 import { measurePreflight } from "../core/preflight-measure";
@@ -19,6 +20,7 @@ import { DraftConfirmModal } from "./draft-confirm-modal";
 import { WechatAccountModal } from "./wechat-account-modal";
 import { buildDraftSummary, executeDraftSave, type DraftJob } from "./draft-delivery";
 import { openImagePreviewModal, renderImagesPanel, triggerBlobDownload } from "./images-panel";
+import { ImageOptimizeModal } from "./image-optimize-modal";
 import { formatPreflightReport, locateMeasuredIssue, renderPreflightPanel } from "./preflight-panel";
 import { PreviewSurface, type PreviewLayout, type PreviewMode } from "./preview";
 import { MOLIU_ICON } from "./brand";
@@ -565,6 +567,7 @@ export class EditorialWorkspaceView extends ItemView {
     if (!this.imagesPanel) return;
     renderImagesPanel(this.imagesPanel, this.article?.images || [], {
       onDownloadBundle: () => this.downloadImages(),
+      onOptimizeLocalImages: () => void this.optimizeLocalImages(),
       onCopyImage: (image) => void this.copyImage(image),
       onPreviewImage: (image) => this.showImagePreview(image),
     });
@@ -578,6 +581,65 @@ export class EditorialWorkspaceView extends ItemView {
   }
   private showImagePreview(image: ArticleImage): void {
     openImagePreviewModal(this.app, image, (target) => void this.copyImage(target));
+  }
+  async optimizeLocalImages(): Promise<void> {
+    if (this.closed || this.busy || !this.articleFile) return;
+    const file = this.articleFile;
+    this.busy = true;
+    this.updateActions();
+    const notice = new Notice("正在分析本文本地图片…", 0);
+    try {
+      const content = await this.readSource(file);
+      if (this.closed || this.articleFile !== file) return;
+      const plan = await planLocalImageOptimization(this.app, file, content, this.draft, this.plugin.settings.imageOptimization);
+      notice.hide();
+      if (!plan.items.length) {
+        new Notice("当前文章的本地图片均已达标，无需重复压缩。");
+        return;
+      }
+      new ImageOptimizeModal(this.app, plan, ({ selected, moveOriginalToTrash }) => {
+        void this.applyLocalOptimization(file, selected, moveOriginalToTrash);
+      }).open();
+    } catch (error) {
+      notice.hide();
+      new Notice(`图片分析失败：${this.errorText(error)}`);
+    } finally {
+      this.busy = false;
+      this.updateActions();
+    }
+  }
+  private async applyLocalOptimization(file: TFile, selected: LocalImagePlanItem[], moveOriginalToTrash: boolean): Promise<void> {
+    if (this.closed || this.busy || !selected.length) return;
+    this.busy = true;
+    this.updateActions();
+    const notice = new Notice(`正在优化本地图片 0/${selected.length}…`, 0);
+    try {
+      const result = await applyLocalImageOptimization(this.app, file, selected, {
+        moveOriginalToTrash,
+        onProgress: (current, total, name) => notice.setMessage(`正在优化 ${current}/${total}：${name}`),
+        onCoverPathChange: async (_oldPath, newPath) => {
+          await this.commitCover(file.path, newPath);
+        },
+      });
+      notice.hide();
+      const saved = result.totalBefore - result.totalAfter;
+      const pct = result.totalBefore > 0 ? Math.round((saved / result.totalBefore) * 100) : 0;
+      if (result.applied > 0) {
+        new Notice(
+          `已优化 ${result.applied} 张本地图片：${formatBytes(result.totalBefore)} → ${formatBytes(result.totalAfter)}（节省 ${formatBytes(saved)} / -${pct}%）${moveOriginalToTrash ? "，原图已移入回收站。" : "。"}${result.failed ? ` 另有 ${result.failed} 张失败。` : ""}`,
+          9000,
+        );
+      } else {
+        new Notice(`优化失败：${result.errors.join("；")}`, 9000);
+      }
+      if (!this.closed && this.articleFile === file) await this.refresh();
+    } catch (error) {
+      notice.hide();
+      new Notice(`优化本地图片失败：${this.errorText(error)}`);
+    } finally {
+      this.busy = false;
+      this.updateActions();
+    }
   }
   private downloadImages(): void {
     if (!this.article || this.closed) return;
@@ -965,10 +1027,14 @@ export class EditorialWorkspaceView extends ItemView {
       await this.refresh();
       if (this.closed || file !== this.articleFile || !this.article || this.loading) return;
       const summary = imageSummary(this.article.images);
+      const optimized = this.article.images.filter((image) => image.optimized && image.originalBytes && image.optimizedBytes !== undefined && image.optimizedBytes < image.originalBytes);
+      const optBefore = optimized.reduce((sum, image) => sum + (image.originalBytes ?? 0), 0);
+      const optAfter = optimized.reduce((sum, image) => sum + (image.optimizedBytes ?? 0), 0);
+      const optNote = optimized.length ? `已自动优化 ${optimized.length} 张图片（${formatBytes(optBefore)} → ${formatBytes(optAfter)}）。` : "";
       const check = this.preflightReport ? summarize(this.preflightReport) : null;
       const pending = check && check.errors + check.warnings > 0 ? `发前检查还有 ${check.errors + check.warnings} 项待确认。` : "";
       const result = await copyRichText(this.article.html, this.article.plainText, this.contentEl.win);
-      new Notice(result === "rich" ? `正文已复制，请粘贴到公众号正文区。${summary}。${pending}标题需单独复制；保存、重开检查，缺图时使用补图材料。可用「粘贴测试」确认浏览器粘贴结果。` : `已复制纯文本，排版和图片未保留。${pending}请重试富文本复制，并查看图片清单。`, 7000);
+      new Notice(result === "rich" ? `正文已复制，请粘贴到公众号正文区。${summary}。${optNote}${pending}标题需单独复制；保存、重开检查，缺图时使用补图材料。可用「粘贴测试」确认浏览器粘贴结果。` : `已复制纯文本，排版和图片未保留。${pending}请重试富文本复制，并查看图片清单。`, 7000);
     } catch (error) { new Notice(`复制失败，请重试。${this.errorText(error)}`); }
     finally { this.copying = false; this.updateActions(); this.restoreCopyFocus(trigger, file); }
   }

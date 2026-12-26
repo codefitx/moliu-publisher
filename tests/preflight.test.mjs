@@ -51,6 +51,35 @@ test("HTTP remote images warn about HTTPS-only draft transfer, and indented code
   assert.ok(!ids(report).includes("syntax:html-comment"));
 });
 
+test("oversized, ultrawide, and heavy clipboard images raise actionable preflight notices", () => {
+  const images = [
+    {
+      number: 1,
+      label: "超大图",
+      source: "assets/big.png",
+      kind: "local",
+      originalBytes: 6 * 1024 * 1024,
+      optimizedBytes: 6 * 1024 * 1024,
+      width: 3200,
+      height: 1800,
+    },
+    {
+      number: 2,
+      label: "第二张",
+      source: "assets/big2.png",
+      kind: "local",
+      originalBytes: 5 * 1024 * 1024,
+      optimizedBytes: 5 * 1024 * 1024,
+      width: 1400,
+      height: 900,
+    },
+  ];
+  const report = runPreflight({ ...base, images });
+  assert.ok(ids(report).includes("images:oversize"));
+  assert.ok(ids(report).includes("images:ultrawide"));
+  assert.ok(ids(report).includes("images:clipboard-heavy"));
+});
+
 test("repeating the article title at the top of the body raises a delivery warning", () => {
   const report = runPreflight({ ...base, bodyTitleRepeated: true });
   const issue = report.issues.find((item) => item.id === "delivery:body-title");

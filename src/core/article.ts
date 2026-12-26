@@ -9,7 +9,7 @@ import { getPublisherTheme } from "../themes";
 export async function prepareArticle(app: App, settings: PublisherSettings, { file, content }: ArticleInput, options: { render?: boolean } = {}): Promise<PreparedArticle> {
   const title = extractTitle(content, file.basename);
   const hasSourceTitle = hasTitleHeading(content);
-  const prepared = await prepareAssets(app, file, stripTitle(content));
+  const prepared = await prepareAssets(app, file, stripTitle(content), { imageOptimization: settings.imageOptimization });
   const body = prepared.content;
   const html = options.render === false
     ? ""
