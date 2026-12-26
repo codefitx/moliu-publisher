@@ -394,6 +394,35 @@ test("resolved extensionless image embeds and TIFF embeds are not flagged as not
   assert.match(embedIssue.detail, /共 1 处/);
 });
 
+test("wikiTarget distinguishes subpath image embeds from same-basename note embeds", () => {
+  // 1) Subpath extensionless wiki image resolves cleanly; standard markdown image does NOT swallow ![[diagram]].
+  const report = runPreflight({
+    ...base,
+    markdown: "![[assets/arch]]\n![](assets/diagram.png)\n![[diagram]]",
+    images: [
+      { number: 1, label: "assets/arch", source: "posts/2026/assets/arch.png", kind: "local", wiki: true, wikiTarget: "assets/arch" },
+      { number: 2, label: "", source: "assets/diagram.png", kind: "local", wiki: false },
+    ],
+  });
+  const embedIssue = report.issues.find((item) => item.id === "syntax:embed");
+  assert.ok(embedIssue);
+  assert.equal(embedIssue.line, 3);
+  assert.match(embedIssue.detail, /共 1 处/);
+
+  // 2) Legacy fallback (wiki undefined) also matches partial subpath suffixes.
+  const fallbackReport = runPreflight({
+    ...base,
+    markdown: "![[assets/arch]]\n![[other-note]]",
+    images: [
+      { number: 1, label: "assets/arch", source: "posts/2026/assets/arch.png", kind: "local" },
+    ],
+  });
+  const fallbackIssue = fallbackReport.issues.find((item) => item.id === "syntax:embed");
+  assert.ok(fallbackIssue);
+  assert.equal(fallbackIssue.line, 2);
+  assert.match(fallbackIssue.detail, /共 1 处/);
+});
+
 test("block reference markers on CRLF lines are detected", () => {
   const report = runPreflight({ ...base, markdown: "一段文字 ^my-block-1\r\n第二段。\r\n" });
   const issue = report.issues.find((item) => item.id === "syntax:blockref");

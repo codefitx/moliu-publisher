@@ -499,7 +499,7 @@ export function renderInlineHtml(markdownSource: string, styles: Record<string, 
 }
 
 /** Renders an article body; the title heading must already be removed. */
-export function renderDocument(markdownSource: string, title: string, accountName: string, authorName: string, label: string, number: string, styles: Record<string, string> = editorialStyles, options: Pick<ArticleDraft, "showTitle" | "footerEnabled" | "footerText" | "legacyDecorations"> & Partial<Pick<ArticleDraft, "showAccount" | "bodySignature"> & { sourceHasTitle: boolean }> = { showTitle: false, footerEnabled: false, footerText: "", legacyDecorations: false }, imageSources: Record<string, string> = {}): string {
+export function renderDocument(markdownSource: string, title: string, accountName: string, authorName: string, label: string, number: string, styles: Record<string, string> = editorialStyles, options: Pick<ArticleDraft, "showTitle" | "footerEnabled" | "footerText" | "legacyDecorations"> & Partial<Pick<ArticleDraft, "showAccount" | "bodySignature"> & { sourceHasTitle: boolean }> = { showTitle: false, footerEnabled: false, footerText: "", legacyDecorations: false }, imageSources: Record<string, string> = {}, imageWidths?: Record<string, number>): string {
   const body = renderArticleElement(markdownSource, styles, imageSources).innerHTML;
   const labelText = label.trim() || (options.legacyDecorations ? "FIELD NOTES" : "");
   const meta = [labelText, number.trim()].filter(Boolean).join(" / ");
@@ -515,7 +515,7 @@ export function renderDocument(markdownSource: string, title: string, accountNam
   // The header's rule closes the block, so its last line adds only the header padding.
   const header = lines.map(([tag, style, text], index) => `<${tag} style="${index === lines.length - 1 ? withoutMargin(style, "bottom") : style}">${escapeHtml(text)}</${tag}>`).join("");
   const footer = options.legacyDecorations ? `${account} · 记录问题，也记录方法与验证` : options.footerEnabled ? options.footerText.trim() : "";
-  return finalizeWechatHtml(`<article style="${styles.body || ""}${styles.article}">${header ? `<header style="${styles.header}">${header}</header>` : ""}${body}${footer ? `<footer style="${styles.footer};white-space:pre-line">${escapeHtml(footer)}</footer>` : ""}</article>`, styles.imageMatte);
+  return finalizeWechatHtml(`<article style="${styles.body || ""}${styles.article}">${header ? `<header style="${styles.header}">${header}</header>` : ""}${body}${footer ? `<footer style="${styles.footer};white-space:pre-line">${escapeHtml(footer)}</footer>` : ""}</article>`, styles.imageMatte, imageWidths);
 }
 
 export function escapeHtml(value: string): string {

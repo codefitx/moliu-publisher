@@ -241,6 +241,8 @@ export class WechatAccountModal extends Modal {
       this.secret = "";
       this.proxyToken = "";
       this.clearProxyToken = false;
+      this.publicIp = "";
+      this.copyIpButton?.setDisabled(true);
       this.secretInput?.setValue("");
       this.secretInput?.setPlaceholder("填写 AppSecret");
       this.secretSetting?.setDesc("只保存到 Obsidian SecretStorage，不写入 data.json。");

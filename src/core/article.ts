@@ -11,9 +11,15 @@ export async function prepareArticle(app: App, settings: PublisherSettings, { fi
   const hasSourceTitle = hasTitleHeading(content);
   const prepared = await prepareAssets(app, file, stripTitle(content), { imageOptimization: settings.imageOptimization });
   const body = prepared.content;
+  const imageWidths: Record<string, number> = Object.create(null) as Record<string, number>;
+  for (const image of prepared.images) {
+    if (image.dataUrl && image.width && Number.isFinite(image.width) && image.width > 0) {
+      imageWidths[image.dataUrl] = image.width;
+    }
+  }
   const html = options.render === false
     ? ""
-    : renderDocument(body, title, settings.accountName, settings.authorName, settings.defaultLabel, "", getPublisherTheme(settings.theme).styles, { ...settings, legacyDecorations: false, sourceHasTitle: hasSourceTitle }, prepared.imageSources);
+    : renderDocument(body, title, settings.accountName, settings.authorName, settings.defaultLabel, "", getPublisherTheme(settings.theme).styles, { ...settings, legacyDecorations: false, sourceHasTitle: hasSourceTitle }, prepared.imageSources, imageWidths);
   return {
     title,
     hasSourceTitle,

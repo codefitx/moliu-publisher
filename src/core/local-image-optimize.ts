@@ -525,7 +525,7 @@ export async function planLocalImageOptimization(
 
 export interface LocalImageApplyOptions {
   moveOriginalToTrash: boolean;
-  onCoverPathChange?: (oldPath: string, newPath: string, affectedNotePaths?: string[]) => Promise<void>;
+  onCoverPathChange?: (oldPath: string, newPath: string, affectedNotePaths?: string[], rollback?: boolean) => Promise<void>;
   onProgress?: (current: number, total: number, fileName: string) => void;
 }
 
@@ -613,7 +613,7 @@ export async function applyLocalImageOptimization(
           await app.fileManager.trashFile(item.file);
         } catch (linkError) {
           if (coverChanged && hasCoverRef && options.onCoverPathChange) {
-            await options.onCoverPathChange(item.targetPath, item.oldPath, item.otherCoverNotePaths).catch(() => undefined);
+            await options.onCoverPathChange(item.targetPath, item.oldPath, item.otherCoverNotePaths, true).catch(() => undefined);
           }
           for (const backup of rewrittenBackups) {
             if (typeof app.vault.modify === "function") {

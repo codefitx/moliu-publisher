@@ -29,6 +29,7 @@ const result = await build({
           (globalThis.__moliuWorkspaceNoticeObjects ||= []).push(this);
         }
         hide() { this.hidden = true; }
+        setMessage(message) { this.message = message; }
       }
       export class Modal { open() { globalThis.__moliuModalOpens = (globalThis.__moliuModalOpens || 0) + 1; } close() {} }
       export class Setting {
@@ -977,4 +978,129 @@ test('applyLocalOptimization aborts cross-extension optimization when editor has
 
   assert.equal(created, 0);
   assert.ok(globalThis.__moliuWorkspaceNotices.some((msg) => /未保存的编辑/.test(msg)));
+});
+
+test('applyLocalOptimization detects unsaved edits via open markdown leaves including shared notes, clears sourceEditor on cross-ext rewrite, and keeps rolling back other covers', async () => {
+  globalThis.__moliuWorkspaceNotices = [];
+  globalThis.__moliuPrepare = async (_app, _settings, { file, content }) => ({ ...prepared(file), markdown: content });
+  const p = plugin();
+  const v = view(p);
+  v.setArticleFile(A);
+  // 1) Active note edited in leaf without v.sourceEditor set
+  v.sourceEditor = null;
+  v.app.vault.read = async (target) => (target.path === A.path ? 'saved A' : 'saved B');
+  v.app.workspace.getLeavesOfType = () => [{ view: { file: A, editor: { getValue: () => 'unsaved A' } } }];
+  let created = 0;
+  v.app.vault.createBinary = async () => { created += 1; };
+  const crossExtItem = {
+    file: { path: 'a.png', name: 'a.png' },
+    oldPath: 'a.png',
+    targetPath: 'a.jpg',
+    isCover: false,
+    inBody: true,
+    sharedNotePaths: [B.path],
+    originalMime: 'image/png',
+    targetMime: 'image/jpeg',
+    originalBytes: 200,
+    optimizedBytes: 80,
+    originalData: new Uint8Array([1]),
+    optimizedData: new Uint8Array([2]),
+    savedBytes: 120,
+    savedPercent: 60,
+  };
+  await v.applyLocalOptimization(A, [crossExtItem], true);
+  assert.equal(created, 0);
+  assert.ok(globalThis.__moliuWorkspaceNotices.some((msg) => /当前笔记有未保存/.test(msg)));
+
+  // 2) Active note saved, shared note B has unsaved edits in another tab
+  globalThis.__moliuWorkspaceNotices = [];
+  v.app.vault.getFileByPath = (path) => (path === B.path ? B : path === A.path ? A : null);
+  v.app.workspace.getLeavesOfType = () => [
+    { view: { file: A, editor: { getValue: () => 'saved A' } } },
+    { view: { file: B, editor: { getValue: () => 'unsaved B' } } },
+  ];
+  await v.applyLocalOptimization(A, [crossExtItem], true);
+  assert.equal(created, 0);
+  assert.ok(globalThis.__moliuWorkspaceNotices.some((msg) => msg.includes(B.name)));
+
+  // 3) Cross-extension rewrite succeeds -> sourceEditor is cleared before refresh() reads disk
+  v.app.workspace.getLeavesOfType = () => [{ view: { file: A, editor: { getValue: () => '![img](a.png)' } } }];
+  v.app.vault.read = async () => '![img](a.png)';
+  v.app.vault.cachedRead = async () => '![img](a.jpg)';
+  v.app.vault.process = async (_file, fn) => fn('![img](a.png)');
+  v.app.fileManager = { trashFile: async () => {} };
+  v.sourceEditor = { info: { file: A }, editor: { getValue: () => '![img](a.png)' } };
+  await v.applyLocalOptimization(A, [{ ...crossExtItem, sharedNotePaths: [] }], true);
+  assert.equal(v.sourceEditor, null);
+  assert.match(v.surface.frame.srcdoc, /a\.jpg/);
+});
+
+test('applyLocalOptimization rollback continues reverting remaining shared covers when one commitCover fails', async () => {
+  const p = plugin();
+  const v = view(p);
+  v.setArticleFile(A);
+  const C = { path: 'c.png', name: 'c.png' };
+  p.drafts[A.path] = { ...p.getDraft(A.path), coverPath: 'c.png' };
+  p.drafts[B.path] = { ...p.getDraft(B.path), coverPath: 'c.png' };
+  v.draft.coverPath = 'c.png';
+  v.app.vault.createBinary = async () => {};
+  v.app.vault.getFileByPath = (path) => (path === 'c.jpg' ? C : null);
+  v.app.workspace.getLeavesOfType = () => [];
+  const committed = [];
+  const origCommit = v.commitCover.bind(v);
+  v.commitCover = async (notePath, coverPath) => {
+    committed.push(`${notePath}->${coverPath}`);
+    if (coverPath === 'c.png' && notePath === A.path) throw new Error('disk busy on A');
+    await origCommit(notePath, coverPath);
+  };
+  let firstCall = true;
+  v.app.fileManager = {
+    trashFile: async () => {
+      if (firstCall) { firstCall = false; throw new Error('trash failed after cover update'); }
+    },
+  };
+  await v.applyLocalOptimization(A, [{
+    file: C,
+    oldPath: 'c.png',
+    targetPath: 'c.jpg',
+    isCover: true,
+    inBody: false,
+    otherCoverNotePaths: [B.path],
+    originalMime: 'image/png',
+    targetMime: 'image/jpeg',
+    originalBytes: 200,
+    optimizedBytes: 80,
+    originalData: new Uint8Array([1]),
+    optimizedData: new Uint8Array([2]),
+    savedBytes: 120,
+    savedPercent: 60,
+  }], true);
+  assert.deepEqual(committed, [
+    `${A.path}->c.jpg`,
+    `${B.path}->c.jpg`,
+    `${A.path}->c.png`,
+    `${B.path}->c.png`,
+  ]);
+  assert.equal(p.drafts[B.path].coverPath, 'c.png');
+});
+
+test('hidden external sync marks preflightStale and onClose clears pendingExternalSync and optimizeModalOpen', async () => {
+  globalThis.__moliuPrepare = async (_app, _settings, { file, content }) => ({ ...prepared(file), markdown: content });
+  const p = plugin();
+  const v = view(p);
+  let visible = true;
+  v.containerEl = { isShown: () => visible };
+  v.setArticleFile(A);
+  await v.refresh();
+  v.preflightStale = false;
+  visible = false;
+  p.drafts[A.path] = { ...p.getDraft(A.path), title: '后台改标题', titleEdited: true };
+  v.handleExternalSettingsChange(false);
+  assert.equal(v.preflightStale, true);
+
+  v.pendingExternalSync = { imageOptimizationChanged: true };
+  v.optimizeModalOpen = true;
+  await v.onClose();
+  assert.equal(v.pendingExternalSync, null);
+  assert.equal(v.optimizeModalOpen, false);
 });

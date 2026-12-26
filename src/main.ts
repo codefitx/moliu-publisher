@@ -423,6 +423,10 @@ class EditorialSettingTab extends PluginSettingTab {
       this.focusOutWin = null;
     }
   }
+  private hasFocusInside(el: HTMLElement): boolean {
+    const active = el.ownerDocument?.activeElement ?? null;
+    return Boolean(active && typeof el.contains === "function" && el.contains(active));
+  }
   private readonly handleFocusOut = (): void => {
     const el = this.focusOutEl;
     if (this.disposed || !el || !this.pendingRefresh) return;
@@ -431,9 +435,12 @@ class EditorialSettingTab extends PluginSettingTab {
     const flush = (): void => {
       this.focusOutTimer = null;
       this.focusOutWin = null;
-      if (this.disposed || !this.pendingRefresh || !this.saved || !el.isConnected) return;
-      const current = el.ownerDocument?.activeElement ?? null;
-      if (current && typeof el.contains === "function" && el.contains(current)) return;
+      if (this.disposed || !this.pendingRefresh) return;
+      if (!el.isConnected) {
+        this.pendingRefresh = false;
+        return;
+      }
+      if (!this.saved || this.hasFocusInside(el)) return;
       this.forceUpdate();
     };
     this.focusOutWin = win;
@@ -458,11 +465,19 @@ class EditorialSettingTab extends PluginSettingTab {
     super.update();
   }
   update(): void {
+    if (this.disposed) return;
     if (this.suppressHostUpdateUntil > 0 && Date.now() <= this.suppressHostUpdateUntil) {
       this.suppressHostUpdateUntil = 0;
       return;
     }
     this.suppressHostUpdateUntil = 0;
+    if (!this.saved) return;
+    const el = this.containerEl;
+    if (el?.isConnected && this.hasFocusInside(el)) {
+      this.pendingRefresh = true;
+      this.ensureFocusOutListener(el);
+      return;
+    }
     this.pendingRefresh = false;
     this.cancelFocusOutTimer();
     super.update();
@@ -480,14 +495,18 @@ class EditorialSettingTab extends PluginSettingTab {
     this.markExternalUpdateHandled();
     if (!this.saved) return;
     const el = this.containerEl;
-    if (!el?.isConnected || typeof super.update !== "function") return;
-    const active = el.ownerDocument?.activeElement ?? null;
-    if (active && typeof el.contains === "function" && el.contains(active)) {
+    if (!el?.isConnected || typeof super.update !== "function") {
+      this.pendingRefresh = false;
+      this.cancelFocusOutTimer();
+      return;
+    }
+    if (this.hasFocusInside(el)) {
       this.pendingRefresh = true;
       this.ensureFocusOutListener(el);
       return;
     }
     this.pendingRefresh = false;
+    this.cancelFocusOutTimer();
     super.update();
   }
   getControlValue(key: string): unknown { return this.publisher.settings[key as keyof PublisherSettings]; }

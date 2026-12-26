@@ -413,3 +413,39 @@ test('finalizeWechatHtml attaches data-w width metadata for PNG, JPEG, GIF, and 
   const widths = [...parse(html).querySelectorAll('img')].map((el) => el.getAttribute('data-w'));
   assert.deepEqual(widths, ['320', '640', '400', '500']);
 });
+
+test('finalizeWechatHtml handles >64KB JPEG APP1 EXIF metadata, whitespace-wrapped base64, and precomputed imageWidths', () => {
+  // JPEG with 70KB APP1 padding across two segments before SOF0 (1280x720)
+  const app1Len = 35_000;
+  const jpg = new Uint8Array(2 + (2 + 2 + app1Len) * 2 + 2 + 11);
+  const view = new DataView(jpg.buffer);
+  let off = 0;
+  jpg[off++] = 0xff; jpg[off++] = 0xd8;
+  for (let s = 0; s < 2; s += 1) {
+    jpg[off++] = 0xff; jpg[off++] = 0xe1;
+    view.setUint16(off, app1Len + 2, false);
+    off += 2 + app1Len;
+  }
+  jpg[off++] = 0xff; jpg[off++] = 0xc0;
+  view.setUint16(off, 11, false);
+  jpg[off + 2] = 8;
+  view.setUint16(off + 3, 720, false);
+  view.setUint16(off + 5, 1280, false);
+
+  // Whitespace-wrapped PNG 240x120
+  const png = new Uint8Array(24);
+  png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  png.set([0x49, 0x48, 0x44, 0x52], 12);
+  new DataView(png.buffer).setUint32(16, 240, false);
+  new DataView(png.buffer).setUint32(20, 120, false);
+  const wrappedPng = Buffer.from(png).toString('base64').replace(/(.{8})/g, '$1\n');
+
+  const fakeSrc = 'data:image/png;base64,INVALID';
+  const html = finalizeWechatHtml([
+    `<img src="data:image/jpeg;base64,${Buffer.from(jpg).toString('base64')}">`,
+    `<img src="data:image/png;base64,${wrappedPng}">`,
+    `<img src="${fakeSrc}">`,
+  ].join(''), '#efede7', { [fakeSrc]: 999 });
+  const widths = [...parse(html).querySelectorAll('img')].map((el) => el.getAttribute('data-w'));
+  assert.deepEqual(widths, ['1280', '240', '999']);
+});

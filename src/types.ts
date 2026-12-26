@@ -55,6 +55,8 @@ export interface ArticleImage {
   kind: "local" | "embedded" | "remote" | "wechat" | "temporary";
   dataUrl?: string;
   issue?: string;
+  wiki?: boolean;
+  wikiTarget?: string;
   originalBytes?: number;
   optimizedBytes?: number;
   width?: number;

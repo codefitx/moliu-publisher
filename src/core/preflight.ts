@@ -156,6 +156,12 @@ function checkDelivery(input: PreflightInput, issues: PreflightIssue[]): void {
   }
 }
 
+function normalizeEmbedTarget(raw: string): string {
+  let decoded = raw;
+  try { decoded = decodeURIComponent(raw); } catch { /* keep raw */ }
+  return decoded.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "").replace(/^\/+/, "").toLowerCase();
+}
+
 function checkSyntax(markdown: string, images: ArticleImage[], issues: PreflightIssue[]): void {
   const ranges = findProtectedRanges(markdown);
   const firstLine = (pattern: RegExp, keep: (match: RegExpExecArray) => boolean = () => true): { count: number; line?: number } => {
@@ -214,15 +220,19 @@ function checkSyntax(markdown: string, images: ArticleImage[], issues: Preflight
     push(issues, { id: "syntax:html-comment-unclosed", group: "structure", severity: "error", title: "HTML 注释没有闭合，其后的正文不会导出", detail: `第 ${unclosedComment} 行的 \`<!--\` 没有对应的 \`-->\`，后面的内容都会被当成注释，预览、复制和存草稿都会缺少这部分。补上 \`-->\` 即可恢复。`, line: unclosedComment, action: "source" });
   }
 
-  const resolvedImageTargets = new Set<string>();
+  const resolvedWikiTargets = new Set<string>();
+  const fallbackImageStems: string[] = [];
   for (const image of images) {
     if (image.kind !== "local" || image.issue) continue;
-    const normalized = image.source.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
-    const stem = normalized.replace(/\.[^/.]+$/, "");
-    if (stem) {
-      resolvedImageTargets.add(stem);
-      const base = stem.split("/").pop();
-      if (base) resolvedImageTargets.add(base);
+    if (image.wiki === true && image.wikiTarget) {
+      const normalized = normalizeEmbedTarget(image.wikiTarget);
+      if (normalized) resolvedWikiTargets.add(normalized);
+      continue;
+    }
+    if (image.wiki === undefined) {
+      const normalized = normalizeEmbedTarget(image.source);
+      const stem = normalized.replace(/\.[^/.]+$/, "");
+      if (stem) fallbackImageStems.push(stem);
     }
   }
 
@@ -234,8 +244,9 @@ function checkSyntax(markdown: string, images: ArticleImage[], issues: Preflight
     if (match.index === undefined || isWithinRanges(match.index, ranges)) continue;
     const target = match[2].split("|")[0].split("#")[0].trim();
     if (match[1] === "!") {
-      const normalizedTarget = target.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
-      if (IMAGE_EXTENSION.test(target) || resolvedImageTargets.has(normalizedTarget)) continue;
+      const normalizedTarget = normalizeEmbedTarget(target);
+      const isFallbackImage = fallbackImageStems.some((stem) => stem === normalizedTarget || stem.endsWith(`/${normalizedTarget}`));
+      if (IMAGE_EXTENSION.test(target) || resolvedWikiTargets.has(normalizedTarget) || isFallbackImage) continue;
       embedded += 1;
       embeddedLine ??= lineNumber(markdown, match.index);
     } else {

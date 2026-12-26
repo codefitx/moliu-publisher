@@ -276,7 +276,14 @@ export async function prepareAssets(
       const target = app.metadataCache.getFirstLinkpathDest(link, file.path);
       if (!target || !imageKind(target.path)) continue;
     }
-    const image: ArticleImage = { number: images.length + 1, label: ref.label || `图片 ${images.length + 1}`, source: ref.source, kind };
+    const image: ArticleImage = {
+      number: images.length + 1,
+      label: ref.label || `图片 ${images.length + 1}`,
+      source: ref.source,
+      kind,
+      wiki: ref.wiki,
+      ...(ref.wiki ? { wikiTarget: decodeLinkPath(ref.source) } : {}),
+    };
     const cached = loaded.get(ref.source);
     if (cached) Object.assign(image, cached);
     else {

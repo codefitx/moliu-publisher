@@ -616,10 +616,30 @@ test("onExternalSettingsChange respects writeSeq race, unsaved SettingTab state,
   await h.plugin.onExternalSettingsChange();
   h.plugin.settingTab?.update();
   assert.equal(h.plugin.editorialSettingTab.updates, 1);
-  // Simulate closing and reopening settings tab -> normal update() runs
+  // Simulate closing and reopening settings tab -> focus is outside and normal update() runs
+  doc.activeElement = outsideEl;
   h.plugin.editorialSettingTab.update();
   assert.equal(h.plugin.editorialSettingTab.updates, 2);
+  listeners.get("focusout")?.();
+  drainTimers();
+  assert.equal(h.plugin.editorialSettingTab.updates, 2);
+
+  // Direct host update() without markExternalUpdateHandled() still respects unsaved state and active focus
+  h.plugin.editorialSettingTab.saved = false;
+  h.plugin.editorialSettingTab.update();
+  assert.equal(h.plugin.editorialSettingTab.updates, 2);
+  h.plugin.editorialSettingTab.saved = true;
+  doc.activeElement = focusedEl;
+  h.plugin.editorialSettingTab.update();
+  assert.equal(h.plugin.editorialSettingTab.updates, 2);
+
+  // Disconnecting containerEl during focusout clears pendingRefresh so reconnecting later does not flush spuriously
+  h.plugin.editorialSettingTab.containerEl.isConnected = false;
   doc.activeElement = outsideEl;
+  listeners.get("focusout")?.();
+  drainTimers();
+  assert.equal(h.plugin.editorialSettingTab.updates, 2);
+  h.plugin.editorialSettingTab.containerEl.isConnected = true;
   listeners.get("focusout")?.();
   drainTimers();
   assert.equal(h.plugin.editorialSettingTab.updates, 2);

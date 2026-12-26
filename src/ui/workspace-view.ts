@@ -215,10 +215,18 @@ export class EditorialWorkspaceView extends ItemView {
     this.updateActions();
     if (imageOptimizationChanged) {
       if (this.isVisible()) void this.refresh();
-      else this.needsRefresh = true;
+      else {
+        this.needsRefresh = true;
+        this.preflightStale = true;
+        this.updatePreflightStatus();
+      }
     } else if (draftChanged && this.article) {
       if (this.isVisible()) this.renderCurrentArticle();
-      else this.needsRefresh = true;
+      else {
+        this.needsRefresh = true;
+        this.preflightStale = true;
+        this.updatePreflightStatus();
+      }
     }
   }
   getState(): Record<string, unknown> {
@@ -579,7 +587,13 @@ export class EditorialWorkspaceView extends ItemView {
   private renderCurrentArticle(): void {
     if (!this.article) return;
     const styles = getPublisherTheme(this.draft.theme).styles;
-    this.article.html = renderDocument(this.article.markdown, this.draft.title, this.draft.account, this.draft.author, this.draft.label, this.draft.number, styles, { ...this.draft, sourceHasTitle: this.article.hasSourceTitle }, this.article.imageSources);
+    const imageWidths: Record<string, number> = Object.create(null) as Record<string, number>;
+    for (const image of this.article.images) {
+      if (image.dataUrl && image.width && Number.isFinite(image.width) && image.width > 0) {
+        imageWidths[image.dataUrl] = image.width;
+      }
+    }
+    this.article.html = renderDocument(this.article.markdown, this.draft.title, this.draft.account, this.draft.author, this.draft.label, this.draft.number, styles, { ...this.draft, sourceHasTitle: this.article.hasSourceTitle }, this.article.imageSources, imageWidths);
     this.article.plainText = plainTextFromHtml(this.article.html);
     this.surface?.render(this.article.html, styles.body, this.draft);
     this.schedulePreflight();
@@ -721,18 +735,23 @@ export class EditorialWorkspaceView extends ItemView {
         return;
       }
       this.optimizeModalOpen = true;
-      new ImageOptimizeModal(
-        this.app,
-        plan,
-        ({ selected, moveOriginalToTrash }) => {
-          void this.applyLocalOptimization(file, selected, moveOriginalToTrash);
-        },
-        () => {
-          this.optimizeModalOpen = false;
-          this.updateActions();
-        },
-        this.modalTracker(),
-      ).open();
+      try {
+        new ImageOptimizeModal(
+          this.app,
+          plan,
+          ({ selected, moveOriginalToTrash }) => {
+            void this.applyLocalOptimization(file, selected, moveOriginalToTrash);
+          },
+          () => {
+            this.optimizeModalOpen = false;
+            this.updateActions();
+          },
+          this.modalTracker(),
+        ).open();
+      } catch (error) {
+        this.optimizeModalOpen = false;
+        throw error;
+      }
     } catch (error) {
       new Notice(`图片分析失败：${this.errorText(error)}`);
     } finally {
@@ -741,48 +760,91 @@ export class EditorialWorkspaceView extends ItemView {
       this.updateActions();
     }
   }
+  private openEditorTextForPath(path: string): string | null {
+    const leaves = this.app.workspace.getLeavesOfType("markdown");
+    for (const leaf of leaves) {
+      const candidate = leaf.view as { file?: TFile | null; editor?: Editor };
+      if (candidate.file?.path === path && typeof candidate.editor?.getValue === "function") {
+        return candidate.editor.getValue();
+      }
+    }
+    if (!leaves.length && this.sourceEditor?.info.file?.path === path) {
+      return this.sourceEditor.editor.getValue();
+    }
+    return null;
+  }
   private async applyLocalOptimization(file: TFile, selected: LocalImagePlanItem[], moveOriginalToTrash: boolean): Promise<void> {
     if (this.closed) {
       new Notice("排版视图已关闭，请重新打开后再执行优化。");
       return;
     }
     if (this.busy || !selected.length) return;
-    if (
-      selected.some((item) => item.targetPath !== item.oldPath && item.inBody !== false)
-      && this.sourceEditor?.info.file?.path === file.path
-      && typeof this.app.vault.read === "function"
-    ) {
-      try {
-        const [editorText, diskText] = await Promise.all([this.readSource(file), this.app.vault.read(file)]);
-        if (editorText !== diskText) {
-          new Notice("当前笔记有未保存的编辑，请先按 Cmd/Ctrl + S 保存后再执行跨格式图片优化。", 8000);
-          return;
-        }
-      } catch {
-        // Proceed if disk comparison is unavailable; applyLocalImageOptimization still guards reference rewrites.
-      }
-    }
-    if (this.closed || this.busy) return;
     this.busy = true;
-    this.suppressSourceRefresh = true;
     this.updateActions();
-    const notice = new Notice(`正在优化本地图片 0/${selected.length}…`, 0);
+    let didRunApply = false;
+    let rewroteActiveBody = false;
+    let notice: Notice | null = null;
     try {
+      const crossExtItems = selected.filter((item) => item.targetPath !== item.oldPath);
+      if (crossExtItems.length && typeof this.app.vault.read === "function") {
+        const checkPaths = new Set<string>();
+        for (const item of crossExtItems) {
+          if (item.inBody !== false) checkPaths.add(file.path);
+          for (const sharedPath of item.sharedNotePaths ?? []) checkPaths.add(sharedPath);
+        }
+        for (const notePath of checkPaths) {
+          const editorText = this.openEditorTextForPath(notePath);
+          if (editorText === null) continue;
+          const targetFile = notePath === file.path ? file : this.app.vault.getFileByPath(notePath);
+          if (!targetFile) continue;
+          try {
+            const diskText = await this.app.vault.read(targetFile);
+            if (editorText !== diskText) {
+              new Notice(
+                notePath === file.path
+                  ? "当前笔记有未保存的编辑，请先按 Cmd/Ctrl + S 保存后再执行跨格式图片优化。"
+                  : `引用该图片的笔记「${targetFile.name}」有未保存的编辑，请先保存后再执行跨格式图片优化。`,
+                8000,
+              );
+              return;
+            }
+          } catch {
+            // Proceed if disk comparison is unavailable; applyLocalImageOptimization still guards reference rewrites.
+          }
+        }
+      }
+      if (this.closed) return;
+      this.suppressSourceRefresh = true;
+      didRunApply = true;
+      notice = new Notice(`正在优化本地图片 0/${selected.length}…`, 0);
       const result = await applyLocalImageOptimization(this.app, file, selected, {
         moveOriginalToTrash,
-        onProgress: (current, total, name) => notice.setMessage(`正在优化 ${current}/${total}：${name}`),
-        onCoverPathChange: async (_oldPath, newPath, affectedNotePaths) => {
+        onProgress: (current, total, name) => notice?.setMessage(`正在优化 ${current}/${total}：${name}`),
+        onCoverPathChange: async (_oldPath, newPath, affectedNotePaths, rollback = false) => {
           const paths = new Set<string>();
           if (selected.some((item) => item.isCover && (item.oldPath === _oldPath || item.targetPath === newPath || item.oldPath === newPath || item.targetPath === _oldPath))) {
             paths.add(file.path);
           }
           for (const notePath of affectedNotePaths ?? []) paths.add(notePath);
           for (const notePath of paths) {
-            await this.commitCover(notePath, newPath);
+            if (rollback) {
+              try {
+                await this.commitCover(notePath, newPath);
+              } catch {
+                // Best-effort rollback: keep reverting the remaining shared-cover notes.
+              }
+            } else {
+              await this.commitCover(notePath, newPath);
+            }
           }
         },
       });
+      if (result.applied > 0 && crossExtItems.some((item) => item.inBody !== false)) {
+        rewroteActiveBody = true;
+        this.sourceEditor = null;
+      }
       notice.hide();
+      notice = null;
       const saved = result.totalBefore - result.totalAfter;
       const pct = result.totalBefore > 0 ? Math.round((saved / result.totalBefore) * 100) : 0;
       if (result.applied > 0) {
@@ -794,13 +856,18 @@ export class EditorialWorkspaceView extends ItemView {
         new Notice(`优化失败：${result.errors.join("；")}`, 9000);
       }
     } catch (error) {
-      notice.hide();
+      notice?.hide();
+      notice = null;
       new Notice(`优化本地图片失败：${this.errorText(error)}`);
     } finally {
+      notice?.hide();
       this.suppressSourceRefresh = false;
       this.busy = false;
       this.updateActions();
-      if (!this.closed && this.articleFile === file) await this.refresh();
+      if (didRunApply && !this.closed && this.articleFile === file) {
+        if (rewroteActiveBody) this.sourceEditor = null;
+        await this.refresh();
+      }
     }
   }
   private downloadImages(): void {
@@ -1256,7 +1323,7 @@ export class EditorialWorkspaceView extends ItemView {
     }
   }
   async onClose(): Promise<void> {
-    this.closed = true; this.needsRefresh = false; this.draftSaveFailed = false; this.refreshVersion++; this.savedVersion++; this.cancelPreflight(); this.cancelScheduledRender(); this.cancelSourceRefresh(); this.observer?.disconnect(); this.surface?.destroy(); this.article = null; this.contentEl.empty();
+    this.closed = true; this.needsRefresh = false; this.draftSaveFailed = false; this.pendingExternalSync = null; this.optimizeModalOpen = false; this.refreshVersion++; this.savedVersion++; this.cancelPreflight(); this.cancelScheduledRender(); this.cancelSourceRefresh(); this.observer?.disconnect(); this.surface?.destroy(); this.article = null; this.contentEl.empty();
   }
 }
 

@@ -2,7 +2,7 @@ import { readImageDimensions } from "./image-optimize";
 
 // WeChat editor spec: public background container, inline-only leaf nodes and
 // ordinary flow. Keep this shared by preview and both clipboard paths.
-export function finalizeWechatHtml(html: string, imageMatte = "#efede7"): string {
+export function finalizeWechatHtml(html: string, imageMatte = "#efede7", imageWidths?: Record<string, number>): string {
   const document = new DOMParser().parseFromString(html, "text/html");
   for (const element of Array.from(
     document.querySelectorAll("article,header,footer"),
@@ -26,7 +26,9 @@ export function finalizeWechatHtml(html: string, imageMatte = "#efede7"): string
       // gray under the official algorithm, so dark transparent drawings remain
       // visible. SVG/Mermaid also get an opaque raster canvas. No skip flags.
       if (!element.style.backgroundColor) element.style.setProperty("background-color", imageMatte);
-      const width = embeddedImageWidth(element.getAttribute("src") || "");
+      const src = element.getAttribute("src") || "";
+      const known = imageWidths && Object.prototype.hasOwnProperty.call(imageWidths, src) ? imageWidths[src] : undefined;
+      const width = known && Number.isFinite(known) && known > 0 ? known : embeddedImageWidth(src);
       if (width) element.setAttribute("data-w", String(width));
     }
   }
@@ -68,21 +70,40 @@ export function finalizeWechatHtml(html: string, imageMatte = "#efede7"): string
   return document.body.innerHTML;
 }
 
+function decodeBase64Prefix(payload: string, maxCleanChars: number): Uint8Array | null {
+  let clean = "";
+  let cursor = 0;
+  while (cursor < payload.length && clean.length < maxCleanChars) {
+    const chunk = payload.slice(cursor, cursor + Math.max(256, maxCleanChars - clean.length)).replace(/\s+/g, "");
+    clean += chunk;
+    cursor += Math.max(256, maxCleanChars - (clean.length - chunk.length));
+  }
+  const usable = clean.length > maxCleanChars ? maxCleanChars : clean.length;
+  const aligned = usable - (usable % 4);
+  if (!aligned) return null;
+  const binary = atob(clean.slice(0, aligned));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
 function embeddedImageWidth(source: string): number | null {
   const match = /^data:image\/(png|jpe?g|gif|webp);base64,/i.exec(source);
   if (!match) return null;
   const subtype = match[1].toLowerCase();
   const mime = subtype === "jpg" ? "image/jpeg" : `image/${subtype}`;
   const payload = source.slice(match[0].length);
-  const maxChars = mime === "image/jpeg" ? 87_384 : 64;
-  const sliceLen = payload.length > maxChars ? maxChars - (maxChars % 4) : payload.length;
-  if (!sliceLen) return null;
+  if (!payload) return null;
+  const limits = mime === "image/jpeg" ? [87_384, 524_288] : [64];
   try {
-    const binary = atob(payload.slice(0, sliceLen));
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-    const dims = readImageDimensions(bytes, mime);
-    return dims && dims.width > 0 && dims.width <= 0x7fffffff ? dims.width : null;
+    for (const maxChars of limits) {
+      const bytes = decodeBase64Prefix(payload, maxChars);
+      if (!bytes) return null;
+      const dims = readImageDimensions(bytes, mime);
+      if (dims && dims.width > 0 && dims.width <= 0x7fffffff) return dims.width;
+      if (payload.length <= maxChars) break;
+    }
+    return null;
   } catch {
     return null;
   }
