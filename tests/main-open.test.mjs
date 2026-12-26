@@ -21,7 +21,12 @@ const result = await build({
   plugins: [{ name: "host-adapter", setup(build) {
     build.onResolve({ filter: /^obsidian$/ }, () => ({ path: "obsidian", namespace: "test" }));
     build.onLoad({ filter: /.*/, namespace: "test" }, () => ({ contents: `
-      export class Component { register() {} registerEvent() {} }
+      export class Component {
+        constructor() { this._cleanups = []; }
+        register(callback) { if (typeof callback === "function") this._cleanups.push(callback); }
+        registerEvent() {}
+        unload() { for (const callback of this._cleanups.splice(0)) callback(); }
+      }
       export class Plugin extends Component {
         constructor(app, manifest) { super(); this.app = app; this.manifest = manifest; this.ribbon = []; this.commands = []; }
         addRibbonIcon(icon, title, callback) { this.ribbon.push({ icon, title, callback }); return {}; }
@@ -58,21 +63,31 @@ const { MoliuPlugin, EditorialWorkspaceView, WORKSPACE_VIEW_TYPE } =
 // The ribbon callback is fire-and-forget; a macrotask tick lets its promise chain finish.
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-async function host() {
+async function host({ data = { sidebarInitialized: true }, layoutReady = true, initialLeaves = [], getRightLeaf } = {}) {
   const activeFile = { path: "note.md", basename: "note", extension: "md" };
   const roots = { right: {}, main: {}, other: {} };
-  const calls = { revealed: [], rightLeaves: 0, tabs: 0, saves: 0 };
+  const calls = { revealed: [], rightLeaves: 0, tabs: 0, saves: 0, savedData: [] };
   const vaultHandlers = new Map();
+  const readyCallbacks = [];
   let plugin;
   const workspace = {
     rightSplit: roots.right, rootSplit: roots.main, leaves: [],
     getLeavesOfType: (type) => workspace.leaves.filter((leaf) => leaf.type === type),
     getActiveFile: () => activeFile,
     on: () => ({}),
+    onLayoutReady(callback) {
+      if (layoutReady) callback();
+      else readyCallbacks.push(callback);
+    },
     requestSaveLayout() {},
     async revealLeaf(leaf) { calls.revealed.push(leaf); },
     // Leaves are created on demand the way the sidedock and "tab" do it.
-    getRightLeaf(split) { assert.equal(split, false); calls.rightLeaves += 1; return addLeaf("right"); },
+    getRightLeaf(split) {
+      assert.equal(split, false);
+      calls.rightLeaves += 1;
+      if (getRightLeaf) return getRightLeaf();
+      return addLeaf("right");
+    },
     getLeaf(mode) { assert.equal(mode, "tab"); calls.tabs += 1; return addLeaf("main"); },
   };
   function addLeaf(side) {
@@ -110,10 +125,20 @@ async function host() {
     trigger(name, ...args) { for (const handler of vaultHandlers.get(name) || []) handler(...args); },
   };
   plugin = new MoliuPlugin({ workspace, vault }, { id: "moliu-publisher" });
-  plugin.saveData = async () => { calls.saves += 1; };
+  plugin.loadData = async () => data;
+  plugin.saveData = async (snapshot) => { calls.saves += 1; calls.savedData.push(snapshot); };
+  for (const side of initialLeaves) {
+    const leaf = addLeaf(side);
+    leaf.type = WORKSPACE_VIEW_TYPE;
+    leaf.view = workbench(leaf, { file: "old.md" });
+  }
   await plugin.onload();
   return {
     plugin, workspace, vault, calls, activeFile,
+    flushLayoutReady: async () => {
+      for (const callback of readyCallbacks.splice(0)) callback();
+      await settle();
+    },
     ribbon: plugin.ribbon[0],
     command: (id) => plugin.commands.find((entry) => entry.id === id),
     opened: (side) => { const leaf = addLeaf(side); leaf.type = WORKSPACE_VIEW_TYPE; leaf.view = workbench(leaf, { file: "old.md" }); return leaf; },
@@ -216,6 +241,7 @@ test("actions use the workbench where it is and open it on the right when closed
 });
 
 test("a missing right sidebar is reported and leaves nothing behind", async () => {
+  globalThis.__moliuNotices = [];
   const h = await host();
   h.workspace.getRightLeaf = () => null;
   h.ribbon.callback(); await settle();
@@ -300,4 +326,54 @@ test("copy and send-draft commands skip openWorkbench refresh so actions refresh
   assert.equal(copied, 1);
   assert.equal(sent, 1);
   assert.equal(leaf.view.refreshes, 0);
+});
+
+test("first enable docks an inactive workbench tab in the right sidebar and persists sidebarInitialized", async () => {
+  const h = await host({ data: null, layoutReady: false });
+  assert.equal(h.calls.rightLeaves, 0);
+  await h.flushLayoutReady();
+  assert.equal(h.calls.rightLeaves, 1);
+  assert.equal(h.workspace.leaves.length, 1);
+  const [leaf] = h.workspace.leaves;
+  assert.equal(leaf.side, "right");
+  assert.deepEqual(leaf.setViewStates[0], { type: WORKSPACE_VIEW_TYPE, state: {}, active: false });
+  assert.deepEqual(h.calls.revealed, []);
+  assert.equal(h.calls.saves, 1);
+  assert.equal(h.calls.savedData[0].sidebarInitialized, true);
+});
+
+test("subsequent startup does not reopen the right sidebar after the user closed it", async () => {
+  const h = await host({ data: { sidebarInitialized: true } });
+  await settle();
+  assert.equal(h.calls.rightLeaves, 0);
+  assert.equal(h.workspace.leaves.length, 0);
+  assert.equal(h.calls.saves, 0);
+});
+
+test("first enable with an existing workbench leaf marks sidebarInitialized without creating a duplicate", async () => {
+  const h = await host({ data: null, initialLeaves: ["right"] });
+  await settle();
+  assert.equal(h.calls.rightLeaves, 0);
+  assert.equal(h.workspace.leaves.length, 1);
+  assert.equal(h.calls.saves, 1);
+  assert.equal(h.calls.savedData[0].sidebarInitialized, true);
+});
+
+test("unloading before onLayoutReady prevents first-enable docking and persistence", async () => {
+  const h = await host({ data: null, layoutReady: false });
+  h.plugin.unload();
+  await h.flushLayoutReady();
+  assert.equal(h.calls.rightLeaves, 0);
+  assert.equal(h.workspace.leaves.length, 0);
+  assert.equal(h.calls.saves, 0);
+});
+
+test("missing right sidebar on first enable fails quietly without marking sidebarInitialized", async () => {
+  globalThis.__moliuNotices = [];
+  const h = await host({ data: null, getRightLeaf: () => null });
+  await settle();
+  assert.equal(h.calls.rightLeaves, 1);
+  assert.equal(h.workspace.leaves.length, 0);
+  assert.equal(h.calls.saves, 0);
+  assert.deepEqual(globalThis.__moliuNotices, []);
 });

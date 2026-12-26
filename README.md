@@ -48,7 +48,7 @@ Once listed in the Community Plugins directory, you can also install it directly
 ## Usage
 
 1. Open a Markdown note. The first top-level `# Heading` becomes the title and is removed from the body.
-2. Click **打开墨流排版** (Open Moliu) in the left ribbon.
+2. On first enable, Moliu docks automatically in the right sidebar—click its tab icon there to switch to it (or click **打开墨流排版** in the left ribbon to reopen it if closed).
 3. Pick a theme, adjust title and author in **文章信息** (Article info), and create or import a cover in **封面** (Cover).
 4. Check the **检查** (Checks) status at the bottom; click **定位原文** (Go to source) on any issue to fix it in the note.
 5. Send to WeChat:

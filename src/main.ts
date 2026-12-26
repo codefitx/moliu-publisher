@@ -16,6 +16,8 @@ export default class EditorialPublisherPlugin extends Plugin {
   drafts: Record<string, ArticleDraft> = Object.create(null) as Record<string, ArticleDraft>;
   private writes = new SaveQueue();
   private wechatClient: { key: string; client: WechatClient } | null = null;
+  private sidebarInitialized = false;
+  private unloaded = false;
 
   getWechatClient(appId: string, secret: string): WechatClient {
     const trimmedId = appId.trim(), trimmedSecret = secret.trim();
@@ -33,7 +35,7 @@ export default class EditorialPublisherPlugin extends Plugin {
     return this.drafts[path] ?? newDraft(this.settings);
   }
   persist(): Promise<void> {
-    const snapshot: unknown = JSON.parse(JSON.stringify({ ...this.settings, schemaVersion: 2, drafts: this.drafts }));
+    const snapshot: unknown = JSON.parse(JSON.stringify({ ...this.settings, schemaVersion: 2, sidebarInitialized: this.sidebarInitialized, drafts: this.drafts }));
     return this.writes.write(() => this.saveData(snapshot));
   }
   saveArticleDraft(path: string, draft: ArticleDraft): Promise<void> {
@@ -78,9 +80,11 @@ export default class EditorialPublisherPlugin extends Plugin {
   }
 
   async onload(): Promise<void> {
+    this.unloaded = false;
     await this.loadSettings();
     addIcon(MOLIU_ICON, brandIconSvg());
     this.register(() => removeIcon(MOLIU_ICON));
+    this.register(() => { this.unloaded = true; });
     this.register(() => this.clearWechatClient());
     this.registerView(WORKSPACE_VIEW_TYPE, (leaf) => new EditorialWorkspaceView(leaf, this));
     this.addRibbonIcon(MOLIU_ICON, "打开墨流排版", () => void this.openSidebar().catch((error: unknown) => this.reportError(error)));
@@ -195,6 +199,26 @@ export default class EditorialPublisherPlugin extends Plugin {
         else apply();
       }
     }));
+    if (!this.sidebarInitialized) {
+      this.app.workspace.onLayoutReady(() => {
+        void this.dockSidebarOnFirstEnable().catch((error: unknown) => this.reportError(error));
+      });
+    }
+  }
+
+  private async dockSidebarOnFirstEnable(): Promise<void> {
+    if (this.unloaded || this.sidebarInitialized) return;
+    if (this.app.workspace.getLeavesOfType(WORKSPACE_VIEW_TYPE).length) {
+      this.sidebarInitialized = true;
+      await this.persist().catch(() => undefined);
+      return;
+    }
+    const leaf = this.app.workspace.getRightLeaf(false);
+    if (!leaf) return;
+    await leaf.setViewState({ type: WORKSPACE_VIEW_TYPE, state: {}, active: false });
+    if (this.unloaded) return;
+    this.sidebarInitialized = true;
+    await this.persist().catch(() => undefined);
   }
 
   private reportError(error: unknown): void {
@@ -260,6 +284,7 @@ export default class EditorialPublisherPlugin extends Plugin {
 
   async loadSettings(): Promise<void> {
     const values = record(await this.loadData());
+    this.sidebarInitialized = values.sidebarInitialized === true;
     this.settings = readSettings(values);
     for (const [path, value] of Object.entries(record(values.drafts))) {
       this.drafts[path] = readDraft(value, this.settings);
