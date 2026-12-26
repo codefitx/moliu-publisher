@@ -92,6 +92,7 @@ export class EditorialWorkspaceView extends ItemView {
   private suppressSourceRefresh = false;
   private optimizeModalOpen = false;
   private needsRefresh = false;
+  private pendingExternalSync: { imageOptimizationChanged: boolean } | null = null;
   private refreshVersion = 0;
   private closed = false;
   private renderTimer: number | null = null;
@@ -136,6 +137,7 @@ export class EditorialWorkspaceView extends ItemView {
       this.refreshVersion++; this.savedVersion++;
       this.loading = false;
       this.needsRefresh = false;
+      this.pendingExternalSync = null;
       this.articleFile = null; this.article = null; this.sourceEditor = null;
       this.sourceImageLinks = []; this.sourceBody = ""; this.sourceLineMap = []; this.sourceLineOffset = 0;
       this.undo = null; this.draft = newDraft(this.plugin.settings);
@@ -150,30 +152,50 @@ export class EditorialWorkspaceView extends ItemView {
     }
     this.sourceChanged(path);
   }
+  private isInteractionBusy(): boolean {
+    return this.busy || this.drafting || this.preparingDraft || this.copying;
+  }
+  private draftsEqual(a: ArticleDraft, b: ArticleDraft): boolean {
+    const keys: (keyof ArticleDraft)[] = [
+      "title", "titleEdited", "author", "account", "label", "number", "theme",
+      "showTitle", "showAccount", "bodySignature", "footerEnabled", "footerText",
+      "coverTitle", "coverEdited", "coverPath", "legacyDecorations",
+      "draftMediaId", "draftAppId", "draftUpdatedAt",
+    ];
+    return keys.every((key) => a[key] === b[key]);
+  }
   handleExternalSettingsChange(imageOptimizationChanged = false): void {
     if (this.closed) return;
     if (!this.articleFile) {
       this.draft = newDraft(this.plugin.settings);
+      this.undo = null;
       this.syncFields();
       this.updateActions();
       return;
     }
-    if (this.busy || this.drafting || this.preparingDraft || this.copying) {
-      if (imageOptimizationChanged) this.needsRefresh = true;
+    if (this.isInteractionBusy()) {
+      this.pendingExternalSync = {
+        imageOptimizationChanged: Boolean(this.pendingExternalSync?.imageOptimizationChanged || imageOptimizationChanged),
+      };
       this.updateActions();
       return;
     }
     const nextDraft = { ...this.plugin.getDraft(this.articleFile.path) };
-    this.draft = this.article ? refreshTitle(nextDraft, this.article.title) : nextDraft;
+    const merged = this.article ? refreshTitle(nextDraft, this.article.title) : nextDraft;
+    const draftChanged = !this.draftsEqual(this.draft, merged);
+    if (draftChanged) {
+      this.draft = merged;
+      this.undo = null;
+    }
     const hasSavedDraft = Boolean(this.plugin.drafts[this.articleFile.path]);
     this.statusEl?.setText(hasSavedDraft ? "排版已保存" : "");
     this.statusEl?.setAttribute("title", hasSavedDraft ? "本篇排版设置已保存到 Obsidian" : "");
-    this.syncFields();
+    if (draftChanged) this.syncFields();
     this.updateActions();
     if (imageOptimizationChanged) {
       if (this.isVisible()) void this.refresh();
       else this.needsRefresh = true;
-    } else if (this.article) {
+    } else if (draftChanged && this.article) {
       this.renderCurrentArticle();
     }
   }
@@ -204,6 +226,7 @@ export class EditorialWorkspaceView extends ItemView {
     if (file?.extension !== "md" || this.articleFile === file) return;
     this.cancelScheduledRender(); this.cancelSourceRefresh(); this.sourceImageLinks = []; this.sourceEditor = null; this.sourceBody = ""; this.sourceLineMap = []; this.sourceLineOffset = 0; this.refreshVersion++; this.savedVersion++;
     this.articleFile = file; this.article = null; this.undo = null;
+    this.pendingExternalSync = null;
     this.draft = { ...this.plugin.getDraft(file.path) };
     const hasSavedDraft = Boolean(this.plugin.drafts[file.path]);
     this.statusEl?.setText(hasSavedDraft ? "排版已保存" : "");
@@ -592,6 +615,11 @@ export class EditorialWorkspaceView extends ItemView {
     const optimizeButton = this.imagesPanel?.querySelector<HTMLButtonElement>('[data-action="optimize-local"]');
     if (optimizeButton) optimizeButton.disabled = this.busy || this.optimizeModalOpen || this.loading;
     this.updatePreflightStatus();
+    if (this.pendingExternalSync && !this.closed && !this.isInteractionBusy()) {
+      const pending = this.pendingExternalSync;
+      this.pendingExternalSync = null;
+      this.handleExternalSettingsChange(pending.imageOptimizationChanged);
+    }
   }
   private clearPreviewError(): void { this.previewErrorEl?.empty(); this.previewErrorEl?.hide(); }
   private renderImageList(): void {

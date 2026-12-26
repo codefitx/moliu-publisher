@@ -804,14 +804,34 @@ test('handleExternalSettingsChange syncs draft, re-renders or refreshes based on
   assert.equal(prepareCalls, 2);
   assert.equal(v.needsRefresh, true);
 
-  // Does not clobber active draft while drafting or busy
+  // Does not clobber active draft while drafting or busy, and flushes once unlocked via updateActions()
+  let renderCount = 0;
+  const origRender = v.surface.render.bind(v.surface);
+  v.surface.render = (...args) => { renderCount += 1; origRender(...args); };
+
+  // Unchanged draft skips redundant surface.render while still updating button text
+  v.draftButton = { disabled: false, setText(text) { this.text = text; } };
+  p.settings.wechatAppId = 'wx-1';
+  v.handleExternalSettingsChange(false);
+  assert.equal(renderCount, 0);
+  assert.equal(v.draftButton.text, '更新草稿');
+
+  // Changed draft clears stale undo snapshot and re-renders
+  v.undo = { ...v.draft, title: '旧撤销快照' };
   v.draft.title = '本地进行中';
   p.drafts[A.path] = { ...p.getDraft(A.path), title: '外部新值', titleEdited: true };
   v.drafting = true;
   v.handleExternalSettingsChange(false);
   assert.equal(v.draft.title, '本地进行中');
+  assert.ok(v.undo);
   v.drafting = false;
   v.busy = true;
   v.handleExternalSettingsChange(false);
   assert.equal(v.draft.title, '本地进行中');
+  // Releasing busy and running updateActions() flushes deferred sync automatically
+  v.busy = false;
+  v.updateActions();
+  assert.equal(v.draft.title, '外部新值');
+  assert.equal(v.undo, null);
+  assert.equal(renderCount, 1);
 });

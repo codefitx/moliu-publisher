@@ -19,6 +19,7 @@ export default class EditorialPublisherPlugin extends Plugin {
   private wechatClient: { key: string; client: WechatClient } | null = null;
   private sidebarInitialized = false;
   private unloaded = false;
+  private writeSeq = 0;
   private openModals = new Set<{ close(): void }>();
   private settingTab: EditorialSettingTab | null = null;
 
@@ -62,6 +63,7 @@ export default class EditorialPublisherPlugin extends Plugin {
         ? Promise.reject(new Error("插件已重新加载，数据未写入。"))
         : Promise.resolve();
     }
+    this.writeSeq += 1;
     const snapshot: unknown = JSON.parse(JSON.stringify({ ...this.settings, schemaVersion: 2, sidebarInitialized: this.sidebarInitialized, drafts: this.drafts }));
     return this.writes.write(() => this.saveData(snapshot));
   }
@@ -115,7 +117,8 @@ export default class EditorialPublisherPlugin extends Plugin {
       ...(proxy?.apiBaseUrl !== undefined ? { wechatApiBaseUrl: proxy.apiBaseUrl.trim() } : {}),
     };
     this.clearWechatClient();
-    await this.persist();
+    await this.persist({ throwOnUnloaded: true });
+    this.notifySettingsChanged(false);
   }
   openSettings(id = this.manifest.id): void {
     // Obsidian exposes the settings controller at runtime, but not in public typings.
@@ -349,8 +352,11 @@ export default class EditorialPublisherPlugin extends Plugin {
     return "other";
   }
 
-  async loadSettings(): Promise<void> {
+  async loadSettings(expectedWriteSeq?: number): Promise<boolean> {
     const values = record(await this.loadData());
+    if (this.unloaded || (expectedWriteSeq !== undefined && this.writeSeq !== expectedWriteSeq)) {
+      return false;
+    }
     const nextSettings = readSettings(values);
     const nextDrafts: Record<string, ArticleDraft> = Object.create(null) as Record<string, ArticleDraft>;
     for (const [path, value] of Object.entries(record(values.drafts))) {
@@ -359,26 +365,32 @@ export default class EditorialPublisherPlugin extends Plugin {
     this.sidebarInitialized = values.sidebarInitialized === true;
     this.settings = nextSettings;
     this.drafts = nextDrafts;
+    return true;
+  }
+
+  notifySettingsChanged(imageOptimizationChanged: boolean): void {
+    for (const leaf of this.app.workspace.getLeavesOfType(WORKSPACE_VIEW_TYPE)) {
+      if (leaf.view instanceof EditorialWorkspaceView) {
+        leaf.view.handleExternalSettingsChange(imageOptimizationChanged);
+      }
+    }
   }
 
   onExternalSettingsChange(): Promise<void> {
     return this.writes.write(async () => {
-      if (this.unloaded) return;
+      if (this.unloaded || this.settingTab?.hasUnsavedChanges()) return;
+      const seqBefore = this.writeSeq;
       const prevImageOpt = this.settings.imageOptimization;
+      let applied = false;
       try {
-        await this.loadSettings();
+        applied = await this.loadSettings(seqBefore);
       } catch {
         return;
       }
-      if (this.unloaded) return;
+      if (!applied || this.unloaded) return;
       this.clearWechatClient();
       this.settingTab?.refreshIfOpen();
-      const imageOptChanged = this.settings.imageOptimization !== prevImageOpt;
-      for (const leaf of this.app.workspace.getLeavesOfType(WORKSPACE_VIEW_TYPE)) {
-        if (leaf.view instanceof EditorialWorkspaceView) {
-          leaf.view.handleExternalSettingsChange(imageOptChanged);
-        }
-      }
+      this.notifySettingsChanged(this.settings.imageOptimization !== prevImageOpt);
     });
   }
 }
@@ -386,11 +398,14 @@ export default class EditorialPublisherPlugin extends Plugin {
 class EditorialSettingTab extends PluginSettingTab {
   constructor(app: App, private publisher: EditorialPublisherPlugin) { super(app, publisher); }
   private saved = true;
+  hasUnsavedChanges(): boolean { return !this.saved; }
   refreshIfOpen(): void {
-    this.saved = true;
-    if (this.containerEl?.isConnected && typeof this.update === "function") {
-      this.update();
-    }
+    if (!this.saved) return;
+    const el = this.containerEl;
+    if (!el?.isConnected || typeof this.update !== "function") return;
+    const active = el.ownerDocument?.activeElement ?? null;
+    if (active && typeof el.contains === "function" && el.contains(active)) return;
+    this.update();
   }
   getControlValue(key: string): unknown { return this.publisher.settings[key as keyof PublisherSettings]; }
   async setControlValue(key: string, value: unknown): Promise<void> {
@@ -399,9 +414,7 @@ class EditorialSettingTab extends PluginSettingTab {
     catch (error) { this.saved = false; new Notice("设置未保存，请重试。"); throw error; }
     finally { if (key === "footerEnabled" || !this.saved) { this.update(); } }
     if (key === "imageOptimization") {
-      for (const leaf of this.app.workspace.getLeavesOfType(WORKSPACE_VIEW_TYPE)) {
-        if (leaf.view instanceof EditorialWorkspaceView) void leaf.view.refresh();
-      }
+      this.publisher.notifySettingsChanged(true);
     }
   }
   getSettingDefinitions(): SettingDefinitionItem[] {

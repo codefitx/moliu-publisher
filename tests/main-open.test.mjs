@@ -525,3 +525,54 @@ test("onExternalSettingsChange reloads settings atomically, drops deleted drafts
   await h.plugin.onExternalSettingsChange();
   assert.equal(readsAfterUnload, 0);
 });
+
+test("onExternalSettingsChange respects writeSeq race, unsaved SettingTab state, active focus, and saveWechatSettings notifies views", async () => {
+  const h = await host({
+    data: { sidebarInitialized: true, theme: "editorial", imageOptimization: "wechat-hd", wechatAppId: "wx-1" },
+  });
+  const leaf = h.opened("right");
+  const syncCalls = [];
+  leaf.view.handleExternalSettingsChange = (imageOptChanged) => { syncCalls.push(imageOptChanged); };
+
+  // 1. Overlapping persist() during in-flight loadData() causes stale reload to abort
+  let resolveLoad;
+  h.plugin.loadData = () => new Promise((resolve) => { resolveLoad = resolve; });
+  h.plugin.saveData = async () => {};
+  const reloadTask = h.plugin.onExternalSettingsChange();
+  await settle();
+  h.plugin.settings = { ...h.plugin.settings, theme: "classic-green" };
+  const writeTask = h.plugin.persist();
+  resolveLoad({ sidebarInitialized: true, theme: "tutorial-blue", imageOptimization: "compact" });
+  await Promise.all([reloadTask, writeTask]);
+  assert.equal(h.plugin.settings.theme, "classic-green");
+  assert.equal(h.plugin.settings.imageOptimization, "wechat-hd");
+  assert.deepEqual(syncCalls, []);
+
+  // 2. SettingTab with unsaved changes blocks external overwrite
+  h.plugin.settingTab.saved = false;
+  let readsWhenUnsaved = 0;
+  h.plugin.loadData = async () => { readsWhenUnsaved += 1; return { sidebarInitialized: true, theme: "tutorial-blue" }; };
+  await h.plugin.onExternalSettingsChange();
+  assert.equal(readsWhenUnsaved, 0);
+  assert.equal(h.plugin.settings.theme, "classic-green");
+
+  // 3. refreshIfOpen skips update() when focus is inside settingTab.containerEl
+  h.plugin.settingTab.saved = true;
+  const focusedEl = {};
+  h.plugin.settingTab.containerEl = {
+    isConnected: true,
+    ownerDocument: { activeElement: focusedEl },
+    contains: (el) => el === focusedEl,
+  };
+  h.plugin.settingTab.updates = 0;
+  h.plugin.loadData = async () => ({ sidebarInitialized: true, theme: "tutorial-blue", imageOptimization: "wechat-hd" });
+  await h.plugin.onExternalSettingsChange();
+  assert.equal(h.plugin.settingTab.updates, 0);
+  assert.equal(h.plugin.settings.theme, "tutorial-blue");
+  assert.deepEqual(syncCalls, [false]);
+
+  // 4. saveWechatSettings notifies open views immediately so draft button flips
+  await h.plugin.saveWechatSettings("wx-2", "gh_2");
+  assert.equal(h.plugin.settings.wechatAppId, "wx-2");
+  assert.deepEqual(syncCalls, [false, false]);
+});
