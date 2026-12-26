@@ -1326,3 +1326,40 @@ test('preflightInput clears bodyTitleRepeated when title is blank', () => {
   const inputWithTitle = v.preflightInput({ ...prepared(A), hasSourceTitle: true });
   assert.equal(inputWithTitle.bodyTitleRepeated, true);
 });
+
+test('refresh preserves unsaved draft banner while draftSaveFailed is true, and commitCover clears it and flushes external sync', async () => {
+  globalThis.__moliuPrepare = async (_app, _settings, { file, content }) => ({ ...prepared(file), markdown: content });
+  const p = plugin();
+  const v = view(p);
+  v.messageEl = {
+    hidden: false,
+    text: '',
+    setText(t) { this.text = t; },
+    toggleClass() {},
+    show() { this.hidden = false; },
+    hide() { this.hidden = true; },
+  };
+  v.statusEl = { setText(t) { this.text = t; }, setAttribute(k, val) { this[k] = val; } };
+  v.setArticleFile(A);
+  await v.refresh();
+
+  // Simulate save failure and queued external sync
+  v.draftSaveFailed = true;
+  v.messageEl.hidden = false;
+  v.pendingExternalSync = { imageOptimizationChanged: false };
+  p.drafts[A.path] = { ...p.getDraft(A.path), label: '同步栏目' };
+
+  // Background refresh must NOT hide the unsaved-draft warning banner
+  await v.refresh();
+  assert.equal(v.draftSaveFailed, true);
+  assert.equal(v.messageEl.hidden, false);
+
+  // Successful commitCover clears draftSaveFailed, hides banner, updates status, and flushes pending sync
+  p.saveArticleDraft = async (path, draft) => { p.drafts[path] = { ...draft }; };
+  await v.commitCover(A.path, cover.path);
+  assert.equal(v.draftSaveFailed, false);
+  assert.equal(v.messageEl.hidden, true);
+  assert.equal(v.statusEl.text, '排版已保存');
+  assert.equal(v.pendingExternalSync, null);
+  assert.equal(v.draft.coverPath, cover.path);
+});

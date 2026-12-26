@@ -200,7 +200,8 @@ function readJpegExifOrientation(bytes: Uint8Array, view: DataView, segStart: nu
       && view.getUint16(entry + 2, little) === 3
       && view.getUint32(entry + 4, little) === 1
     ) {
-      return view.getUint16(entry + 8, little);
+      const orientation = view.getUint16(entry + 8, little);
+      return orientation >= 1 && orientation <= 8 ? orientation : 1;
     }
   }
   return 1;

@@ -634,7 +634,7 @@ export class EditorialWorkspaceView extends ItemView {
       if (this.plugin.drafts[file.path] && (this.draft.title !== previousTitle || this.draft.coverTitle !== previousCoverTitle)) {
         this.saveDraft();
       }
-      this.renderCurrentArticle(); this.messageEl?.hide();
+      this.renderCurrentArticle(); if (!this.draftSaveFailed) this.messageEl?.hide();
       if (this.panelMode === "images") this.renderImageList();
     } catch (error) {
       if (!this.closed && version === this.refreshVersion && this.previewErrorEl) {
@@ -1255,6 +1255,11 @@ export class EditorialWorkspaceView extends ItemView {
       : { ...this.plugin.getDraft(sourcePath), coverPath };
     await this.plugin.saveArticleDraft(sourcePath, draft);
     if (!this.closed && this.articleFile?.path === sourcePath) {
+      const hadSaveError = this.draftSaveFailed;
+      this.draftSaveFailed = false;
+      this.statusEl?.setText("排版已保存");
+      this.statusEl?.setAttribute("title", "本篇排版设置已保存到 Obsidian");
+      if (hadSaveError) this.messageEl?.hide();
       this.draft = { ...this.draft, coverPath };
       this.showCover();
       this.preflightStale = true; this.updateActions(); this.schedulePreflight();

@@ -549,3 +549,38 @@ test("readImageDimensions honors JPEG EXIF orientation 6 (II/MM) and optimizeIma
   assert.equal(res.transformed, true);
   assert.equal(res.width, 1440);
 });
+
+test("readImageDimensions ignores invalid EXIF orientation 0 in first APP1 and reads orientation 6 from next APP1", () => {
+  const makeExifSegment = (orientation, little = true) => {
+    const segLen = 2 + 6 + 8 + 2 + 12 + 4;
+    const seg = new Uint8Array(2 + segLen);
+    const v = new DataView(seg.buffer);
+    seg[0] = 0xff; seg[1] = 0xe1;
+    v.setUint16(2, segLen, false);
+    seg.set([0x45, 0x78, 0x69, 0x66, 0x00, 0x00], 4);
+    const tiff = 10;
+    seg.set(little ? [0x49, 0x49] : [0x4d, 0x4d], tiff);
+    v.setUint16(tiff + 2, 42, little);
+    v.setUint32(tiff + 4, 8, little);
+    v.setUint16(tiff + 8, 1, little);
+    v.setUint16(tiff + 10, 0x0112, little);
+    v.setUint16(tiff + 12, 3, little);
+    v.setUint32(tiff + 14, 1, little);
+    v.setUint16(tiff + 18, orientation, little);
+    return seg;
+  };
+  const bad = makeExifSegment(0, true);
+  const good = makeExifSegment(6, false);
+  const jpg = new Uint8Array(2 + bad.length + good.length + 13);
+  const view = new DataView(jpg.buffer);
+  let pos = 0;
+  jpg[pos++] = 0xff; jpg[pos++] = 0xd8;
+  jpg.set(bad, pos); pos += bad.length;
+  jpg.set(good, pos); pos += good.length;
+  jpg[pos++] = 0xff; jpg[pos++] = 0xc0;
+  view.setUint16(pos, 11, false); pos += 2;
+  jpg[pos++] = 8;
+  view.setUint16(pos, 2000, false); pos += 2;
+  view.setUint16(pos, 1000, false); pos += 2;
+  assert.deepEqual(readImageDimensions(jpg, "image/jpeg"), { width: 2000, height: 1000 });
+});

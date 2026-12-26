@@ -744,7 +744,7 @@ test("vault delete event preserves draft and coverPath when the same path alread
   assert.equal(h.calls.saves, 2);
 });
 
-test("saveWechatSettings resets EditorialSettingTab.saved and refreshes open tab after prior failure", async () => {
+test("saveWechatSettings resets EditorialSettingTab.saved, does not suppress next update, and rolls back settings on persist failure", async () => {
   const h = await host({
     data: { sidebarInitialized: true, theme: "editorial", imageOptimization: "wechat-hd", wechatAppId: "wx-1" },
   });
@@ -755,4 +755,17 @@ test("saveWechatSettings resets EditorialSettingTab.saved and refreshes open tab
   await h.plugin.saveWechatSettings("wx-2", "gh_2");
   assert.equal(h.plugin.editorialSettingTab.saved, true);
   assert.equal(h.plugin.editorialSettingTab.updates, 1);
+  // Subsequent normal update() must NOT be swallowed by the 200ms external-sync suppression window.
+  h.plugin.editorialSettingTab.update();
+  assert.equal(h.plugin.editorialSettingTab.updates, 2);
+
+  // Persist failure rolls back in-memory settings so memory matches data.json.
+  h.plugin.saveData = async () => { throw new Error("disk full"); };
+  await assert.rejects(
+    () => h.plugin.saveWechatSettings("wx-bad", "gh_bad", undefined, { apiBaseUrl: "https://bad.example.com/wx" }),
+    /disk full/,
+  );
+  assert.equal(h.plugin.settings.wechatAppId, "wx-2");
+  assert.equal(h.plugin.settings.wechatAccountId, "gh_2");
+  assert.equal(h.plugin.settings.wechatApiBaseUrl, "");
 });

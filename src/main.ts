@@ -110,6 +110,7 @@ export default class EditorialPublisherPlugin extends Plugin {
       if (secret !== undefined) this.app.secretStorage.setSecret(WECHAT_SECRET_ID, secret);
       if (proxy?.proxyToken !== undefined) this.app.secretStorage.setSecret(WECHAT_PROXY_TOKEN_ID, proxy.proxyToken);
     }
+    const prevSettings = this.settings;
     this.settings = {
       ...this.settings,
       wechatAppId: appId.trim(),
@@ -117,7 +118,13 @@ export default class EditorialPublisherPlugin extends Plugin {
       ...(proxy?.apiBaseUrl !== undefined ? { wechatApiBaseUrl: proxy.apiBaseUrl.trim() } : {}),
     };
     this.clearWechatClient();
-    await this.persist({ throwOnUnloaded: true });
+    try {
+      await this.persist({ throwOnUnloaded: true });
+    } catch (error) {
+      this.settings = prevSettings;
+      this.clearWechatClient();
+      throw error;
+    }
     this.editorialSettingTab?.refreshIfOpen({ markSaved: true });
     this.notifySettingsChanged(false);
   }
@@ -403,7 +410,7 @@ export default class EditorialPublisherPlugin extends Plugin {
         return;
       }
       this.clearWechatClient();
-      this.editorialSettingTab?.refreshIfOpen();
+      this.editorialSettingTab?.refreshIfOpen({ suppressHostUpdate: true });
       this.notifySettingsChanged(this.settings.imageOptimization !== prevImageOpt);
     });
   }
@@ -498,9 +505,9 @@ class EditorialSettingTab extends PluginSettingTab {
       el.addEventListener("focusout", this.handleFocusOut);
     }
   }
-  refreshIfOpen(options: { markSaved?: boolean } = {}): void {
-    // Suppress the unconditional settingTab.update() Obsidian runs right after onExternalSettingsChange().
-    this.markExternalUpdateHandled();
+  refreshIfOpen(options: { markSaved?: boolean; suppressHostUpdate?: boolean } = {}): void {
+    // Only suppress the unconditional settingTab.update() Obsidian runs right after onExternalSettingsChange().
+    if (options.suppressHostUpdate) this.markExternalUpdateHandled();
     if (options.markSaved) this.saved = true;
     if (!this.saved) return;
     const el = this.containerEl;
