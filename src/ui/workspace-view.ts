@@ -5,7 +5,7 @@ import { prepareArticle } from "../core/article";
 import { saveImportedCover } from "../core/attachments";
 import { copyImageToClipboard, copyPlainText, copyRichText } from "../core/clipboard";
 import { remoteImageProblem } from "../core/wechat-draft";
-import { estimateDraftHtmlSize } from "../core/wechat-api";
+import { estimateDraftHtmlSize, normalizeWechatApiBaseUrl } from "../core/wechat-api";
 import { imageMime } from "../core/media";
 import { createImageBundle, handoffFilename, imageLocation, imageSummary } from "../core/image-handoff";
 import { applyLocalImageOptimization, formatBytes, planLocalImageOptimization, type LocalImagePlanItem } from "../core/local-image-optimize";
@@ -585,6 +585,11 @@ export class EditorialWorkspaceView extends ItemView {
       new Notice(`图片 ${image.number} 已复制（会覆盖剪贴板中的正文），请粘贴到公众号正文对应位置。保存重开后确认图片仍在。`, 6000);
     } catch (error) { new Notice(`图片复制失败：${this.errorText(error)}`); }
   }
+  private modalTracker(): ((modal: { close(): void }) => () => void) | undefined {
+    return typeof this.plugin.trackModal === "function"
+      ? (modal) => this.plugin.trackModal(modal)
+      : undefined;
+  }
   private showImagePreview(image: ArticleImage): void {
     openImagePreviewModal(this.app, image, (target) => void this.copyImage(target));
   }
@@ -626,6 +631,7 @@ export class EditorialWorkspaceView extends ItemView {
           this.optimizeModalOpen = false;
           this.updateActions();
         },
+        this.modalTracker(),
       ).open();
     } catch (error) {
       notice.hide();
@@ -870,6 +876,13 @@ export class EditorialWorkspaceView extends ItemView {
       new WechatAccountModal(this.app, this.plugin, () => void this.sendDraft()).open();
       return;
     }
+    try {
+      normalizeWechatApiBaseUrl(this.plugin.settings.wechatApiBaseUrl);
+    } catch (error) {
+      new Notice(this.errorText(error), 8000);
+      new WechatAccountModal(this.app, this.plugin, () => void this.sendDraft()).open();
+      return;
+    }
     const file = this.articleFile;
     this.preparingDraft = true;
     this.updateActions();
@@ -924,7 +937,12 @@ export class EditorialWorkspaceView extends ItemView {
         accountId: this.plugin.settings.wechatAccountId || "",
         apiBaseUrl: this.plugin.settings.wechatApiBaseUrl,
       });
-      new DraftConfirmModal(this.app, summary, (createNew) => void this.performDraft({ article, file, draft, coverFile, appId, secret }, createNew)).open();
+      new DraftConfirmModal(
+        this.app,
+        summary,
+        (createNew) => void this.performDraft({ article, file, draft, coverFile, appId, secret }, createNew),
+        this.modalTracker(),
+      ).open();
     } finally {
       this.preparingDraft = false;
       this.updateActions();
@@ -950,7 +968,13 @@ export class EditorialWorkspaceView extends ItemView {
   openPasteCheck(): void {
     if (!this.article) { new Notice("先打开一篇笔记再测试粘贴。"); return; }
     if (this.preflightStale) this.renderCurrentArticle();
-    new PasteCheckModal(this.app, () => this.article?.html ?? "", this.draft.title, () => this.copyArticle()).open();
+    new PasteCheckModal(
+      this.app,
+      () => this.article?.html ?? "",
+      this.draft.title,
+      () => this.copyArticle(),
+      this.modalTracker(),
+    ).open();
   }
   private async copyPreflightReport(): Promise<void> {
     const report = this.preflightReport, article = this.article;

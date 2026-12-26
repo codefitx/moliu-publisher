@@ -15,6 +15,7 @@ export class ImageOptimizeModal extends Modal {
   private selected = new Set<string>();
   private checkboxes: { path: string; input: HTMLInputElement }[] = [];
   private moveOriginalToTrash = true;
+  private untrackModal: (() => void) | null = null;
   private summaryEl: HTMLElement | null = null;
   private toggleAllButton: HTMLButtonElement | null = null;
   private confirmButton: HTMLButtonElement | null = null;
@@ -24,12 +25,14 @@ export class ImageOptimizeModal extends Modal {
     private plan: LocalImagePlan,
     private onConfirm: (options: ImageOptimizeConfirmOptions) => void,
     private onDismiss?: () => void,
+    private trackModal?: (modal: { close(): void }) => () => void,
   ) {
     super(app);
     for (const item of plan.items) this.selected.add(item.oldPath);
   }
 
   onOpen(): void {
+    this.untrackModal = this.trackModal?.(this) ?? null;
     this.checkboxes = [];
     this.titleEl.setText("优化当前文章本地图片");
     this.contentEl.addClass("ml-optimize-modal");
@@ -155,6 +158,8 @@ export class ImageOptimizeModal extends Modal {
   }
 
   onClose(): void {
+    this.untrackModal?.();
+    this.untrackModal = null;
     this.contentEl.empty();
     this.onDismiss?.();
   }

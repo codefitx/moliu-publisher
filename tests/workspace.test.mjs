@@ -750,3 +750,20 @@ test('hidden sidebar tab defers rendering until visible, while explicit copy sti
   assert.equal(calls.length, 2);
   assert.deepEqual(v.copied, ['b:fresh while hidden']);
 });
+
+test('sendDraft stops before refreshing when wechatApiBaseUrl is invalid and opens WechatAccountModal', async () => {
+  globalThis.__moliuWorkspaceNotices = [];
+  globalThis.__moliuModalOpens = 0;
+  let prepareCalls = 0;
+  globalThis.__moliuPrepare = async () => { prepareCalls += 1; return prepared(A); };
+  const p = plugin();
+  p.settings.wechatAppId = 'wx-demo';
+  p.settings.wechatApiBaseUrl = 'http://insecure.example.com/wx';
+  p.getWechatSecret = () => 'secret';
+  const v = view(p);
+  v.setArticleFile(A);
+  await v.sendDraft();
+  assert.equal(prepareCalls, 0);
+  assert.equal(globalThis.__moliuModalOpens, 1);
+  assert.ok(globalThis.__moliuWorkspaceNotices.some((msg) => /https:\/\//.test(msg)));
+});

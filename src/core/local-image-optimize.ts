@@ -218,6 +218,9 @@ export function rewriteImageReference(
   const newName = newNorm.split("/").pop() ?? newNorm;
   const oldStem = stemOf(oldName);
   const newStem = stemOf(newName);
+  const oldNormLower = oldNorm.toLowerCase();
+  const oldNameLower = oldName.toLowerCase();
+  const oldStemLower = oldStem.toLowerCase();
   const oldDir = oldNorm.includes("/") ? oldNorm.slice(0, oldNorm.lastIndexOf("/") + 1) : "";
   const oldLastDir = oldDir.split("/").filter(Boolean).pop() ?? "";
   const ranges = findProtectedRanges(content);
@@ -228,22 +231,23 @@ export function rewriteImageReference(
     const basePart = hashIdx >= 0 ? rawTarget.slice(0, hashIdx) : rawTarget;
     const suffix = hashIdx >= 0 ? rawTarget.slice(hashIdx) : "";
     const decoded = decodeLink(basePart);
+    const decodedLower = decoded.toLowerCase();
     const wasEncoded = decoded !== basePart;
 
     let replaced: string | null = null;
     if (options.resolveLink) {
       const resolved = options.resolveLink(decoded);
       if (resolved !== null) {
-        if (normalizeVaultPath(resolved) !== oldNorm) return null;
-        if (normalizeVaultPath(decoded) === oldNorm) {
+        if (normalizeVaultPath(resolved).toLowerCase() !== oldNormLower) return null;
+        if (normalizeVaultPath(decoded).toLowerCase() === oldNormLower) {
           replaced = newNorm;
-        } else if (decoded === oldName) {
+        } else if (decodedLower === oldNameLower) {
           replaced = newName;
-        } else if (decoded.endsWith(`/${oldName}`)) {
+        } else if (decodedLower.endsWith(`/${oldNameLower}`)) {
           const rawPrefix = decoded.slice(0, decoded.length - oldName.length);
           replaced = `${rawPrefix}${newName}`;
-        } else if (isWiki && (decoded === oldStem || decoded.endsWith(`/${oldStem}`))) {
-          if (newStem === oldStem) return null;
+        } else if (isWiki && (decodedLower === oldStemLower || decodedLower.endsWith(`/${oldStemLower}`))) {
+          if (newStem.toLowerCase() === oldStemLower) return null;
           const rawPrefix = decoded.slice(0, decoded.length - oldStem.length);
           replaced = `${rawPrefix}${newName}`;
         }
@@ -303,9 +307,13 @@ export function rewriteImageReference(
   for (let i = 0; i < content.length - 4; i += 1) {
     if (content[i] !== "!" || content[i + 1] !== "[") continue;
     if (isEscaped(content, i) || isWithinRanges(i, ranges)) continue;
-    if (content[i + 2] === "[") continue; // handled by wiki embed pass
     const altEnd = scanBalancedBrackets(content, i + 1);
-    if (altEnd === -1 || content[altEnd] !== "(") continue;
+    if (altEnd === -1) continue;
+    // Skip true wiki embeds `![[...]]`, while allowing bracketed alt text like `![[图1] 架构](a.png)`.
+    if (content[i + 2] === "[" && content[altEnd - 2] === "]" && !content.slice(i + 2, altEnd - 2).includes("]")) {
+      continue;
+    }
+    if (content[altEnd] !== "(") continue;
     const dest = scanInlineDestination(content, altEnd);
     if (!dest) continue;
     const rawTarget = content.slice(dest.start, dest.end);
@@ -355,16 +363,16 @@ export function rewriteImageReference(
 }
 
 function hasValidExtensionlessWikiEmbed(content: string, oldPath: string, newPath: string): boolean {
-  const oldStem = stemOf(oldPath);
-  const newStem = stemOf(newPath);
-  if (oldStem !== newStem) return false;
+  const oldStemLower = stemOf(oldPath).toLowerCase();
+  const newStemLower = stemOf(newPath).toLowerCase();
+  if (oldStemLower !== newStemLower) return false;
   const ranges = findProtectedRanges(content);
   for (const match of content.matchAll(/!\[\[([^\]\n]+)\]\]/g)) {
     const start = match.index;
     if (start === undefined || isEscaped(content, start) || isWithinRanges(start, ranges)) continue;
     const rawTarget = match[1].split("|")[0].trim().split(/[?#]/)[0];
-    const decoded = decodeLink(rawTarget);
-    if (decoded === oldStem || decoded.endsWith(`/${oldStem}`)) return true;
+    const decodedLower = decodeLink(rawTarget).toLowerCase();
+    if (decodedLower === oldStemLower || decodedLower.endsWith(`/${oldStemLower}`)) return true;
   }
   return false;
 }

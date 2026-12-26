@@ -14,8 +14,11 @@ export class WechatAccountModal extends Modal {
   private publicIp = "";
   private detectingIp = false;
   private statusEl: HTMLElement | null = null;
-  private secretInput: { setValue(value: string): void } | null = null;
-  private proxyTokenInput: { setValue(value: string): void } | null = null;
+  private secretSetting: Setting | null = null;
+  private proxyTokenSetting: Setting | null = null;
+  private proxyTokenClearButtonEl: HTMLElement | null = null;
+  private secretInput: { setValue(value: string): unknown; setPlaceholder(placeholder: string): unknown } | null = null;
+  private proxyTokenInput: { setValue(value: string): unknown; setPlaceholder(placeholder: string): unknown } | null = null;
   private ipSetting: Setting | null = null;
   private copyIpButton: { setDisabled(disabled: boolean): void } | null = null;
 
@@ -53,7 +56,7 @@ export class WechatAccountModal extends Modal {
       });
 
     const saved = Boolean(this.plugin.getWechatSecret());
-    new Setting(this.contentEl)
+    this.secretSetting = new Setting(this.contentEl)
       .setName("AppSecret")
       .setDesc(saved ? "已保存到 Obsidian SecretStorage；留空保持不变。" : "只保存到 Obsidian SecretStorage，不写入 data.json。")
       .addText((text) => {
@@ -71,7 +74,7 @@ export class WechatAccountModal extends Modal {
       });
 
     const proxyTokenSaved = Boolean(this.plugin.getWechatProxyToken());
-    const proxyTokenSetting = new Setting(this.contentEl)
+    const proxyTokenSetting = this.proxyTokenSetting = new Setting(this.contentEl)
       .setName("中转密钥（可选）")
       .setDesc(
         proxyTokenSaved
@@ -87,18 +90,22 @@ export class WechatAccountModal extends Modal {
         text.inputEl.type = "password";
         text.inputEl.autocomplete = "off";
       });
+    this.proxyTokenClearButtonEl = null;
     if (proxyTokenSaved) {
-      proxyTokenSetting.addButton((button) => button.setButtonText("清除").onClick(() => {
-        this.proxyToken = "";
-        this.clearProxyToken = true;
-        this.proxyTokenInput?.setValue("");
-        this.setStatus("已标记清除中转密钥，点保存后生效。");
-      }));
+      proxyTokenSetting.addButton((button) => {
+        this.proxyTokenClearButtonEl = button.buttonEl;
+        button.setButtonText("清除").onClick(() => {
+          this.proxyToken = "";
+          this.clearProxyToken = true;
+          this.proxyTokenInput?.setValue("");
+          this.setStatus("已标记清除中转密钥，点保存后生效。");
+        });
+      });
     }
 
     this.ipSetting = new Setting(this.contentEl)
       .setName("IP 白名单辅助")
-      .setDesc("只有直连微信 API 需要；复制排版不需要。优先检测微信接口实际看到的出口 IP。")
+      .setDesc("直连微信或首次配置中转服务器时，都需要把出口 IP 加入白名单；复制排版不需要。优先检测微信接口实际看到的出口 IP。")
       .addButton((button) => button.setButtonText("检测微信出口 IP").onClick(() => void this.detectIp()))
       .addButton((button) => {
         this.copyIpButton = button;
@@ -231,7 +238,14 @@ export class WechatAccountModal extends Modal {
       this.proxyToken = "";
       this.clearProxyToken = false;
       this.secretInput?.setValue("");
+      this.secretInput?.setPlaceholder("填写 AppSecret");
+      this.secretSetting?.setDesc("只保存到 Obsidian SecretStorage，不写入 data.json。");
       this.proxyTokenInput?.setValue("");
+      this.proxyTokenInput?.setPlaceholder("填写中转密钥");
+      this.proxyTokenSetting?.setDesc(`仅在填写中转地址时通过 ${WECHAT_PROXY_TOKEN_HEADER} 发送；只保存到 Obsidian SecretStorage，不写入 data.json。`);
+      this.proxyTokenClearButtonEl?.remove();
+      this.proxyTokenClearButtonEl = null;
+      this.onSaved?.();
       this.setStatus("AppSecret 和中转密钥已从 Obsidian SecretStorage 清除。");
     } catch (error) {
       this.setStatus(this.errorText(error), true);

@@ -55,14 +55,21 @@ export default class EditorialPublisherPlugin extends Plugin {
   getDraft(path: string): ArticleDraft {
     return this.drafts[path] ?? newDraft(this.settings);
   }
-  persist(): Promise<void> {
-    if (this.unloaded) return Promise.resolve();
+  persist(options: { throwOnUnloaded?: boolean } = {}): Promise<void> {
+    if (this.unloaded) {
+      return options.throwOnUnloaded
+        ? Promise.reject(new Error("插件已重新加载，数据未写入。"))
+        : Promise.resolve();
+    }
     const snapshot: unknown = JSON.parse(JSON.stringify({ ...this.settings, schemaVersion: 2, sidebarInitialized: this.sidebarInitialized, drafts: this.drafts }));
     return this.writes.write(() => this.saveData(snapshot));
   }
   saveArticleDraft(path: string, draft: ArticleDraft): Promise<void> {
+    if (this.unloaded) {
+      return Promise.reject(new Error("插件已重新加载，本篇排版记录未写入。"));
+    }
     this.drafts[path] = { ...draft };
-    return this.persist();
+    return this.persist({ throwOnUnloaded: true });
   }
   getWechatCoverMediaId(appId: string, hash: string): string {
     return hash ? this.settings.wechatCoverMedia[`${appId}:${hash}`]?.mediaId ?? "" : "";
@@ -355,7 +362,7 @@ class EditorialSettingTab extends PluginSettingTab {
   getControlValue(key: string): unknown { return this.publisher.settings[key as keyof PublisherSettings]; }
   async setControlValue(key: string, value: unknown): Promise<void> {
     this.publisher.settings = readSettings({ ...this.publisher.settings, [key]: value });
-    try { await this.publisher.persist(); this.saved = true; }
+    try { await this.publisher.persist({ throwOnUnloaded: true }); this.saved = true; }
     catch (error) { this.saved = false; new Notice("设置未保存，请重试。"); throw error; }
     finally { if (key === "footerEnabled" || !this.saved) { this.update(); } }
     if (key === "imageOptimization") {

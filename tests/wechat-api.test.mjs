@@ -373,6 +373,23 @@ test("transport errors redact the proxy token", async () => {
   });
 });
 
+test("transport errors redact trimmed secret and proxy token values when padded with whitespace", async () => {
+  const client = new WechatClient({
+    appId: "wx-test",
+    secret: "  padded-secret  ",
+    apiBaseUrl: "https://proxy.example.com/moliu-wx",
+    proxyToken: "\tpadded-proxy-token\n",
+    transport: async () => { throw new Error("leaked padded-proxy-token and padded-secret"); },
+  });
+  await assert.rejects(client.getAccessToken(), (error) => {
+    assert.equal(error.message.includes("padded-proxy-token"), false);
+    assert.equal(error.message.includes("padded-secret"), false);
+    assert.match(error.message, /\[proxy-token\]/);
+    assert.match(error.message, /\[secret\]/);
+    return true;
+  });
+});
+
 test("checkEgressIp handles proxy mode without querying local public IP services", async () => {
   const rejected = transportWith([{ errcode: 40164, errmsg: "invalid ip 198.51.1.5, not in whitelist" }]);
   const rejectedClient = new WechatClient({

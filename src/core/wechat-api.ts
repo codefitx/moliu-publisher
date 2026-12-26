@@ -338,17 +338,18 @@ export class WechatClient {
 
   private redact(text: string): string {
     let safe = text;
-    if (this.options.secret) {
-      safe = safe.split(this.options.secret).join("[secret]");
-      const encoded = encodeURIComponent(this.options.secret);
-      if (encoded) safe = safe.split(encoded).join("[secret]");
-    }
-    if (this.options.proxyToken) {
-      safe = safe.split(this.options.proxyToken).join("[proxy-token]");
-      const encoded = encodeURIComponent(this.options.proxyToken);
-      if (encoded) safe = safe.split(encoded).join("[proxy-token]");
-    }
-    if (this.token) safe = safe.split(this.token).join("[token]");
+    const replaceSecret = (raw: string | undefined, label: string) => {
+      if (!raw) return;
+      const candidates = new Set<string>([raw, raw.trim()].filter(Boolean));
+      for (const value of candidates) {
+        safe = safe.split(value).join(label);
+        const encoded = encodeURIComponent(value);
+        if (encoded) safe = safe.split(encoded).join(label);
+      }
+    };
+    replaceSecret(this.options.secret, "[secret]");
+    replaceSecret(this.options.proxyToken, "[proxy-token]");
+    replaceSecret(this.token, "[token]");
     return safe;
   }
 

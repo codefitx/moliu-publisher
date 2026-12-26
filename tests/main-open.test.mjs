@@ -415,6 +415,17 @@ test("unloading closes tracked modals and blocks stale writes to data.json and S
   assert.equal(h.calls.saves, 0);
 
   await assert.rejects(
+    h.plugin.persist({ throwOnUnloaded: true }),
+    /插件已重新加载/,
+  );
+  await assert.rejects(
+    h.plugin.saveArticleDraft("note.md", h.plugin.getDraft("note.md")),
+    /插件已重新加载/,
+  );
+  assert.equal(h.plugin.drafts["note.md"], undefined);
+  assert.equal(h.calls.saves, 0);
+
+  await assert.rejects(
     h.plugin.saveWechatSettings("wx-stale", "gh_stale", "sec-stale", { apiBaseUrl: "https://proxy.example.com/wx", proxyToken: "tok-stale" }),
     /插件已重新加载/,
   );

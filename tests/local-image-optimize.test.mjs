@@ -378,6 +378,20 @@ test("rewriteImageReference preserves alt text, supports balanced parens, refere
 
   const withParen = rewriteImageReference(resolved, "posts/assets/chart(1).png", "posts/assets/chart(1).jpg");
   assert.ok(withParen.includes("![图表](assets/chart(1).jpg)"));
+
+  const edgeSrc = [
+    "![[图1] 架构示意图](assets/arch.png)",
+    "![大写](assets/Hero.PNG)",
+    "![[Hero]]",
+  ].join("\n");
+  const archDone = rewriteImageReference(edgeSrc, "posts/assets/arch.png", "posts/assets/arch.jpg");
+  assert.ok(archDone.includes("![[图1] 架构示意图](assets/arch.jpg)"));
+
+  const caseDone = rewriteImageReference(archDone, "posts/assets/hero.png", "posts/assets/hero-opt.jpg", {
+    resolveLink: (link) => (link.toLowerCase() === "assets/hero.png" || link.toLowerCase() === "hero" ? "posts/assets/hero.png" : null),
+  });
+  assert.ok(caseDone.includes("![大写](assets/hero-opt.jpg)"));
+  assert.ok(caseDone.includes("![[hero-opt.jpg]]"));
 });
 
 test("planLocalImageOptimization avoids intra-batch collisions, collects shared notes/covers, and survives corrupt images", async () => {

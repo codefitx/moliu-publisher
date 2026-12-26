@@ -5,12 +5,20 @@ export class PasteCheckModal extends Modal {
   private frame: HTMLIFrameElement | null = null;
   private target: HTMLElement | null = null;
   private reportEl: HTMLElement | null = null;
+  private untrackModal: (() => void) | null = null;
 
-  constructor(app: App, private originalHtml: string | (() => string), private articleTitle: string, private copyArticle?: () => Promise<void>) {
+  constructor(
+    app: App,
+    private originalHtml: string | (() => string),
+    private articleTitle: string,
+    private copyArticle?: () => Promise<void>,
+    private trackModal?: (modal: { close(): void }) => () => void,
+  ) {
     super(app);
   }
 
   onOpen(): void {
+    this.untrackModal = this.trackModal?.(this) ?? null;
     this.titleEl.setText("粘贴测试");
     this.modalEl.addClass("ml-paste-modal");
     this.contentEl.empty();
@@ -130,6 +138,8 @@ export class PasteCheckModal extends Modal {
   }
 
   onClose(): void {
+    this.untrackModal?.();
+    this.untrackModal = null;
     this.frame = null;
     this.target = null;
     this.reportEl = null;

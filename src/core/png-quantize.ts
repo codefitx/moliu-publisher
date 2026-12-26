@@ -290,18 +290,22 @@ function makeBox(buckets: ColorBucket[]): ColorBox {
   const bSpan = bMax - bMin;
   const aSpan = aMax - aMin;
   const maxSpan = Math.max(rSpan, gSpan, bSpan, aSpan * 1.5);
-  return { buckets, count, rSpan, gSpan, bSpan, aSpan, score: maxSpan * Math.sqrt(Math.max(1, count)) };
+  const mixesAlphaBoundary = (aMin === 0 && aMax > 0) || (aMin < 255 && aMax === 255);
+  const alphaBonus = mixesAlphaBoundary ? 10_000 : 0;
+  return { buckets, count, rSpan, gSpan, bSpan, aSpan, score: maxSpan * Math.sqrt(Math.max(1, count)) + alphaBonus };
 }
 
 function splitBox(box: ColorBox): [ColorBox, ColorBox | null] {
   const { buckets } = box;
   if (buckets.length <= 1) return [box, null];
+  const hasMixedOpaque = buckets.some((b) => b.aMin === 255 && b.aMax === 255) && buckets.some((b) => b.aMin < 255);
+  const hasMixedZero = buckets.some((b) => b.aMin === 0 && b.aMax === 0) && buckets.some((b) => b.aMax > 0);
   const aWeighted = box.aSpan * 1.5;
   let channel: "r" | "g" | "b" | "a" = "r";
   let span = box.rSpan;
   if (box.gSpan > span) { channel = "g"; span = box.gSpan; }
   if (box.bSpan > span) { channel = "b"; span = box.bSpan; }
-  if (aWeighted > span) { channel = "a"; }
+  if (aWeighted > span || hasMixedOpaque || hasMixedZero) { channel = "a"; }
 
   const mean = (b: ColorBucket): number => {
     if (channel === "r") return b.rSum / b.count;
@@ -310,6 +314,17 @@ function splitBox(box: ColorBox): [ColorBox, ColorBox | null] {
     return b.aSum / b.count;
   };
   buckets.sort((left, right) => mean(left) - mean(right));
+
+  if (channel === "a") {
+    const firstOpaque = buckets.findIndex((b) => b.aMin === 255 && b.aMax === 255);
+    if (firstOpaque > 0) {
+      return [makeBox(buckets.slice(0, firstOpaque)), makeBox(buckets.slice(firstOpaque))];
+    }
+    const firstNonZero = buckets.findIndex((b) => b.aMax > 0);
+    if (firstNonZero > 0) {
+      return [makeBox(buckets.slice(0, firstNonZero)), makeBox(buckets.slice(firstNonZero))];
+    }
+  }
 
   const half = box.count / 2;
   let accumulated = 0;

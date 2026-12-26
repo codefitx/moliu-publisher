@@ -14,12 +14,19 @@ export interface DraftSummary {
 
 export class DraftConfirmModal extends Modal {
   private createNew = false;
+  private untrackModal: (() => void) | null = null;
 
-  constructor(app: App, private summary: DraftSummary, private onConfirm: (createNew: boolean) => void) {
+  constructor(
+    app: App,
+    private summary: DraftSummary,
+    private onConfirm: (createNew: boolean) => void,
+    private trackModal?: (modal: { close(): void }) => () => void,
+  ) {
     super(app);
   }
 
   onOpen(): void {
+    this.untrackModal = this.trackModal?.(this) ?? null;
     this.titleEl.setText(this.summary.update ? "更新公众号草稿" : "保存到公众号草稿箱");
     this.contentEl.addClass("ml-draft-confirm");
     const list = this.contentEl.createDiv({ cls: "ml-draft-summary" });
@@ -58,6 +65,8 @@ export class DraftConfirmModal extends Modal {
   }
 
   onClose(): void {
+    this.untrackModal?.();
+    this.untrackModal = null;
     this.contentEl.empty();
   }
 }

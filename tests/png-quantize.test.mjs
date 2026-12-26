@@ -1,6 +1,24 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { unzlibSync } from "fflate";
 import { analyzeImagePixels, encodeQuantizedPng } from "../src/core/png-quantize.ts";
+
+function decodeIndexedPngPixel(chunks, x, y) {
+  const ihdr = chunks.find((c) => c.type === "IHDR");
+  const plte = chunks.find((c) => c.type === "PLTE");
+  const trns = chunks.find((c) => c.type === "tRNS");
+  const idat = chunks.find((c) => c.type === "IDAT");
+  const width = new DataView(ihdr.data.buffer, ihdr.data.byteOffset, ihdr.data.byteLength).getUint32(0, false);
+  const raw = unzlibSync(idat.data);
+  const rowOffset = y * (width + 1);
+  assert.equal(raw[rowOffset], 0); // Filter 0 (None)
+  const idx = raw[rowOffset + 1 + x];
+  const r = plte.data[idx * 3];
+  const g = plte.data[idx * 3 + 1];
+  const b = plte.data[idx * 3 + 2];
+  const a = trns && idx < trns.data.byteLength ? trns.data[idx] : 255;
+  return [r, g, b, a];
+}
 
 function parseChunks(png) {
   const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
@@ -100,7 +118,6 @@ test("encodeQuantizedPng quantizes >256 colors via median-cut into a valid <=256
 });
 
 test("encodeQuantizedPng keeps tRNS minimal by placing translucent entries first and isolates opaque white from translucent corner pixels", () => {
-  const { inflateSync } = globalThis.__fflate ?? {};
   // Build a >256-color image where top-left pixel is near-white translucent (249,249,249,242),
   // most of the canvas is pure opaque white (255,255,255,255), and a strip has #f8f8f8 + color ramp.
   const w = 32, h = 24;
@@ -130,17 +147,36 @@ test("encodeQuantizedPng keeps tRNS minimal by placing translucent entries first
   // Only the translucent entry should be in tRNS (placed at index 0), never opaque entries.
   assert.equal(trns.data.byteLength, 1);
   assert.ok(trns.data[0] < 255);
-  // Confirm #ffffff and #f8f8f8 exist as distinct opaque palette entries.
-  let hasPureWhite = false;
-  let hasNearWhite = false;
-  for (let idx = trns.data.byteLength; idx < plte.data.byteLength / 3; idx += 1) {
-    const r = plte.data[idx * 3];
-    const g = plte.data[idx * 3 + 1];
-    const b = plte.data[idx * 3 + 2];
-    if (r === 255 && g === 255 && b === 255) hasPureWhite = true;
-    if (r === 248 && g === 248 && b === 248) hasNearWhite = true;
+  // Confirm #ffffff and #f8f8f8 decode pixel-for-pixel as exact opaque entries.
+  assert.deepEqual(decodeIndexedPngPixel(chunks, 5, 5), [255, 255, 255, 255]);
+  assert.deepEqual(decodeIndexedPngPixel(chunks, 5, 10), [248, 248, 248, 255]);
+});
+
+test("encodeQuantizedPng splits cleanly on alpha boundary so opaque pixels stay strictly opaque", () => {
+  const w = 32, h = 24;
+  const rgba = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const i = (y * w + x) * 4;
+      if (y === 0 && x < 4) {
+        rgba[i] = 120; rgba[i + 1] = 120; rgba[i + 2] = 120; rgba[i + 3] = 180 + x * 10;
+      } else if (y === 0 && x < 6) {
+        rgba[i] = 0; rgba[i + 1] = 0; rgba[i + 2] = 0; rgba[i + 3] = 0;
+      } else {
+        rgba[i] = (x * 8) & 0xff;
+        rgba[i + 1] = (y * 10) & 0xff;
+        rgba[i + 2] = ((x * 3 + y * 5) * 4) & 0xff;
+        rgba[i + 3] = 255;
+      }
+    }
   }
-  assert.equal(hasPureWhite, true);
-  assert.equal(hasNearWhite, true);
-  void inflateSync;
+  const png = encodeQuantizedPng(rgba, w, h, 32);
+  const chunks = parseChunks(png);
+  for (let y = 1; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const pixel = decodeIndexedPngPixel(chunks, x, y);
+      assert.equal(pixel[3], 255, `opaque pixel (${x},${y}) became translucent: ${pixel.join(",")}`);
+    }
+  }
+  assert.equal(decodeIndexedPngPixel(chunks, 4, 0)[3], 0);
 });

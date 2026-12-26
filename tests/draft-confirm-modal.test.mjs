@@ -88,3 +88,18 @@ test("a custom proxy host is shown in the summary and help text", () => {
   assert.match(modal.contentEl.textContent, /API 中转proxy\.example\.com/);
   assert.match(modal.contentEl.textContent, /通过自建中转 proxy\.example\.com 转发到微信/);
 });
+
+test("DraftConfirmModal registers and unregisters via trackModal on open and close", () => {
+  const events = [];
+  let tracked = null;
+  const modal = new DraftConfirmModal({}, base, () => {}, (instance) => {
+    tracked = instance;
+    events.push("track");
+    return () => { events.push("untrack"); };
+  });
+  modal.onOpen();
+  assert.equal(tracked, modal);
+  assert.deepEqual(events, ["track"]);
+  modal.onClose();
+  assert.deepEqual(events, ["track", "untrack"]);
+});
