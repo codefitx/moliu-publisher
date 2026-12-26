@@ -20,6 +20,7 @@ export default class EditorialPublisherPlugin extends Plugin {
   private sidebarInitialized = false;
   private unloaded = false;
   private openModals = new Set<{ close(): void }>();
+  private settingTab: EditorialSettingTab | null = null;
 
   trackModal(modal: { close(): void }): () => void {
     this.openModals.add(modal);
@@ -130,6 +131,7 @@ export default class EditorialPublisherPlugin extends Plugin {
     this.register(() => removeIcon(MOLIU_ICON));
     this.register(() => {
       this.unloaded = true;
+      this.settingTab = null;
       for (const modal of [...this.openModals]) modal.close();
       this.openModals.clear();
     });
@@ -207,7 +209,8 @@ export default class EditorialPublisherPlugin extends Plugin {
       name: "配置微信草稿箱",
       callback: () => new WechatAccountModal(this.app, this).open(),
     });
-    this.addSettingTab(new EditorialSettingTab(this.app, this));
+    this.settingTab = new EditorialSettingTab(this.app, this);
+    this.addSettingTab(this.settingTab);
     this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
       let changed = false;
       if (this.drafts[oldPath]) {
@@ -348,17 +351,47 @@ export default class EditorialPublisherPlugin extends Plugin {
 
   async loadSettings(): Promise<void> {
     const values = record(await this.loadData());
-    this.sidebarInitialized = values.sidebarInitialized === true;
-    this.settings = readSettings(values);
+    const nextSettings = readSettings(values);
+    const nextDrafts: Record<string, ArticleDraft> = Object.create(null) as Record<string, ArticleDraft>;
     for (const [path, value] of Object.entries(record(values.drafts))) {
-      this.drafts[path] = readDraft(value, this.settings);
+      nextDrafts[path] = readDraft(value, nextSettings);
     }
+    this.sidebarInitialized = values.sidebarInitialized === true;
+    this.settings = nextSettings;
+    this.drafts = nextDrafts;
+  }
+
+  onExternalSettingsChange(): Promise<void> {
+    return this.writes.write(async () => {
+      if (this.unloaded) return;
+      const prevImageOpt = this.settings.imageOptimization;
+      try {
+        await this.loadSettings();
+      } catch {
+        return;
+      }
+      if (this.unloaded) return;
+      this.clearWechatClient();
+      this.settingTab?.refreshIfOpen();
+      const imageOptChanged = this.settings.imageOptimization !== prevImageOpt;
+      for (const leaf of this.app.workspace.getLeavesOfType(WORKSPACE_VIEW_TYPE)) {
+        if (leaf.view instanceof EditorialWorkspaceView) {
+          leaf.view.handleExternalSettingsChange(imageOptChanged);
+        }
+      }
+    });
   }
 }
 
 class EditorialSettingTab extends PluginSettingTab {
   constructor(app: App, private publisher: EditorialPublisherPlugin) { super(app, publisher); }
   private saved = true;
+  refreshIfOpen(): void {
+    this.saved = true;
+    if (this.containerEl?.isConnected && typeof this.update === "function") {
+      this.update();
+    }
+  }
   getControlValue(key: string): unknown { return this.publisher.settings[key as keyof PublisherSettings]; }
   async setControlValue(key: string, value: unknown): Promise<void> {
     this.publisher.settings = readSettings({ ...this.publisher.settings, [key]: value });
@@ -374,7 +407,7 @@ class EditorialSettingTab extends PluginSettingTab {
   getSettingDefinitions(): SettingDefinitionItem[] {
     return [
       { name: "墨流 · Moliu Publisher", desc: "默认值用于新建排版。已有文章不受影响。" },
-      { name: this.saved ? "设置自动保存" : "设置未保存", desc: this.saved ? "修改后立即保存到本库。" : "点击重试，当前修改仍保留。", action: () => { void this.publisher.persist().then(() => { this.saved = true; this.update(); }).catch(() => new Notice("设置仍未保存，请检查磁盘空间。")); } },
+      { name: this.saved ? "设置自动保存" : "设置未保存", desc: this.saved ? "修改后立即保存到本库。" : "点击重试，当前修改仍保留。", action: () => { void this.publisher.persist({ throwOnUnloaded: true }).then(() => { this.saved = true; this.update(); }).catch(() => new Notice("设置仍未保存，请检查磁盘空间。")); } },
       { type: "group", heading: "文章默认值", items: [
         { name: "公众号名称", desc: "用于阅读模拟和封面；正文默认不添加。发布时以微信登录账号为准。", control: { type: "text", key: "accountName", defaultValue: "", placeholder: "留空不显示" } },
         { name: "默认作者", desc: "可单独复制到公众号作者栏，不自动写入正文。", control: { type: "text", key: "authorName", defaultValue: "", placeholder: "选填" } },

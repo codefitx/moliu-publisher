@@ -35,7 +35,10 @@ const result = await build({
         addSettingTab() {}
         async loadData() { return null; }
       }
-      export class PluginSettingTab { constructor(app, plugin) { this.app = app; this.plugin = plugin; } }
+      export class PluginSettingTab {
+        constructor(app, plugin) { this.app = app; this.plugin = plugin; this.containerEl = { isConnected: false }; this.updates = 0; }
+        update() { this.updates += 1; }
+      }
       export class ItemView {
         constructor(leaf) { this.leaf = leaf; this.app = leaf.app; this.contentEl = { empty() {}, querySelectorAll() { return []; } }; }
         async setState() {}
@@ -431,4 +434,94 @@ test("unloading closes tracked modals and blocks stale writes to data.json and S
   );
   assert.equal(h.calls.saves, 0);
   assert.equal(secretWrites, 0);
+});
+
+test("onExternalSettingsChange reloads settings atomically, drops deleted drafts, clears WeChat client, updates open views/tab, and serializes after writes", async () => {
+  let remoteData = {
+    sidebarInitialized: true,
+    theme: "editorial",
+    imageOptimization: "wechat-hd",
+    wechatAppId: "wx-old",
+    drafts: {
+      "keep.md": { title: "旧标题", titleEdited: true, theme: "editorial" },
+      "removed.md": { title: "待删", titleEdited: true },
+    },
+  };
+  const h = await host({ data: remoteData });
+  const leaf = h.opened("right");
+  const syncCalls = [];
+  leaf.view.handleExternalSettingsChange = (imageOptChanged) => { syncCalls.push(imageOptChanged); };
+  h.plugin.settingTab.containerEl.isConnected = true;
+
+  const oldClient = h.plugin.getWechatClient("wx-old", "sec-1");
+  assert.equal(h.plugin.getWechatClient("wx-old", "sec-1"), oldClient);
+
+  // Simulate an external sync update (e.g., iCloud / Obsidian Sync)
+  remoteData = {
+    sidebarInitialized: true,
+    theme: "tutorial-blue",
+    imageOptimization: "compact",
+    wechatAppId: "wx-new",
+    wechatApiBaseUrl: "https://proxy.example.com/wx",
+    drafts: {
+      "keep.md": { title: "同步标题", titleEdited: true, draftMediaId: "M123", draftAppId: "wx-new" },
+      "added.md": { title: "新文章", titleEdited: true },
+    },
+  };
+  h.plugin.loadData = async () => remoteData;
+
+  await h.plugin.onExternalSettingsChange();
+  assert.equal(h.plugin.settings.theme, "tutorial-blue");
+  assert.equal(h.plugin.settings.imageOptimization, "compact");
+  assert.equal(h.plugin.settings.wechatAppId, "wx-new");
+  assert.equal(h.plugin.settings.wechatApiBaseUrl, "https://proxy.example.com/wx");
+  assert.equal(h.plugin.drafts["removed.md"], undefined);
+  assert.equal(h.plugin.drafts["keep.md"].title, "同步标题");
+  assert.equal(h.plugin.drafts["keep.md"].draftMediaId, "M123");
+  assert.equal(h.plugin.drafts["added.md"].title, "新文章");
+  assert.notEqual(h.plugin.getWechatClient("wx-old", "sec-1"), oldClient);
+  assert.deepEqual(syncCalls, [true]);
+  assert.equal(h.plugin.settingTab.updates, 1);
+
+  // Subsequent persist must NOT resurrect externally deleted drafts
+  await h.plugin.persist();
+  assert.equal(h.calls.savedData.at(-1).drafts["removed.md"], undefined);
+
+  // Same imageOptimization passes false to view
+  h.plugin.loadData = async () => ({ ...remoteData, theme: "classic-green" });
+  await h.plugin.onExternalSettingsChange();
+  assert.deepEqual(syncCalls, [true, false]);
+
+  // Failed loadData preserves previous valid in-memory state
+  h.plugin.loadData = async () => { throw new Error("sync conflict"); };
+  await h.plugin.onExternalSettingsChange();
+  assert.equal(h.plugin.settings.theme, "classic-green");
+  assert.equal(h.plugin.drafts["keep.md"].draftMediaId, "M123");
+
+  // Serializes behind an in-flight persist
+  const order = [];
+  let releaseWrite;
+  h.plugin.saveData = async () => {
+    order.push("write-start");
+    await new Promise((resolve) => { releaseWrite = resolve; });
+    order.push("write-end");
+  };
+  h.plugin.loadData = async () => {
+    order.push("reload");
+    return remoteData;
+  };
+  const writePromise = h.plugin.persist();
+  const reloadPromise = h.plugin.onExternalSettingsChange();
+  await settle();
+  assert.deepEqual(order, ["write-start"]);
+  releaseWrite();
+  await Promise.all([writePromise, reloadPromise]);
+  assert.deepEqual(order, ["write-start", "write-end", "reload"]);
+
+  // Ignored when unloaded
+  h.plugin.unload();
+  let readsAfterUnload = 0;
+  h.plugin.loadData = async () => { readsAfterUnload += 1; return remoteData; };
+  await h.plugin.onExternalSettingsChange();
+  assert.equal(readsAfterUnload, 0);
 });

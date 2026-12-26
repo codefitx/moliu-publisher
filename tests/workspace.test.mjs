@@ -767,3 +767,51 @@ test('sendDraft stops before refreshing when wechatApiBaseUrl is invalid and ope
   assert.equal(globalThis.__moliuModalOpens, 1);
   assert.ok(globalThis.__moliuWorkspaceNotices.some((msg) => /https:\/\//.test(msg)));
 });
+
+test('handleExternalSettingsChange syncs draft, re-renders or refreshes based on imageOptimizationChanged, and defers when busy', async () => {
+  let prepareCalls = 0;
+  globalThis.__moliuPrepare = async (_app, _settings, { file, content }) => {
+    prepareCalls += 1;
+    return { ...prepared(file), markdown: content };
+  };
+  const p = plugin();
+  const v = view(p);
+  let visible = true;
+  v.containerEl = { isShown: () => visible };
+  v.setArticleFile(A);
+  await v.refresh();
+  assert.equal(prepareCalls, 1);
+
+  // External change without imageOptimization change: re-renders HTML without re-preparing assets
+  p.drafts[A.path] = { ...p.getDraft(A.path), title: '同步标题', titleEdited: true, theme: 'tutorial-blue', draftMediaId: 'M99', draftAppId: 'wx-1' };
+  v.handleExternalSettingsChange(false);
+  assert.equal(v.draft.title, '同步标题');
+  assert.equal(v.draft.theme, 'tutorial-blue');
+  assert.equal(v.draft.draftMediaId, 'M99');
+  assert.equal(v.titleInput.value, '同步标题');
+  assert.equal(v.surface.frame.srcdoc, '同步标题:a.md');
+  assert.equal(prepareCalls, 1);
+
+  // External change with imageOptimization change while visible: triggers refresh
+  v.handleExternalSettingsChange(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(prepareCalls, 2);
+
+  // External change with imageOptimization change while hidden: sets needsRefresh instead
+  visible = false;
+  v.handleExternalSettingsChange(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(prepareCalls, 2);
+  assert.equal(v.needsRefresh, true);
+
+  // Does not clobber active draft while drafting or busy
+  v.draft.title = '本地进行中';
+  p.drafts[A.path] = { ...p.getDraft(A.path), title: '外部新值', titleEdited: true };
+  v.drafting = true;
+  v.handleExternalSettingsChange(false);
+  assert.equal(v.draft.title, '本地进行中');
+  v.drafting = false;
+  v.busy = true;
+  v.handleExternalSettingsChange(false);
+  assert.equal(v.draft.title, '本地进行中');
+});

@@ -150,6 +150,33 @@ export class EditorialWorkspaceView extends ItemView {
     }
     this.sourceChanged(path);
   }
+  handleExternalSettingsChange(imageOptimizationChanged = false): void {
+    if (this.closed) return;
+    if (!this.articleFile) {
+      this.draft = newDraft(this.plugin.settings);
+      this.syncFields();
+      this.updateActions();
+      return;
+    }
+    if (this.busy || this.drafting || this.preparingDraft || this.copying) {
+      if (imageOptimizationChanged) this.needsRefresh = true;
+      this.updateActions();
+      return;
+    }
+    const nextDraft = { ...this.plugin.getDraft(this.articleFile.path) };
+    this.draft = this.article ? refreshTitle(nextDraft, this.article.title) : nextDraft;
+    const hasSavedDraft = Boolean(this.plugin.drafts[this.articleFile.path]);
+    this.statusEl?.setText(hasSavedDraft ? "排版已保存" : "");
+    this.statusEl?.setAttribute("title", hasSavedDraft ? "本篇排版设置已保存到 Obsidian" : "");
+    this.syncFields();
+    this.updateActions();
+    if (imageOptimizationChanged) {
+      if (this.isVisible()) void this.refresh();
+      else this.needsRefresh = true;
+    } else if (this.article) {
+      this.renderCurrentArticle();
+    }
+  }
   getState(): Record<string, unknown> {
     return { schemaVersion: 2, file: this.articleFile?.path, previewMode: this.previewMode, previewLayout: this.previewLayout, following: this.following };
   }
@@ -447,7 +474,7 @@ export class EditorialWorkspaceView extends ItemView {
     this.closePanel();
   }
   private syncFields(): void {
-    for (const [input, value] of [[this.titleInput, this.draft.title], [this.authorInput, this.draft.author], [this.signatureInput, this.draft.bodySignature], [this.labelInput, this.draft.label], [this.numberInput, this.draft.number], [this.coverTitleInput, this.draft.coverTitle], [this.themeSelect, this.draft.theme]] as const) if (input) input.value = value;
+    for (const [input, value] of [[this.titleInput, this.draft.title], [this.authorInput, this.draft.author], [this.signatureInput, this.draft.bodySignature], [this.labelInput, this.draft.label], [this.numberInput, this.draft.number], [this.coverTitleInput, this.draft.coverTitle], [this.themeSelect, this.draft.theme]] as const) if (input && input.value !== value) input.value = value;
     if (this.showTitleInput) this.showTitleInput.checked = this.draft.showTitle;
     if (this.showAccountInput) { this.showAccountInput.checked = this.draft.showAccount; this.showAccountInput.disabled = !this.draft.account.trim(); }
     this.updateThemeSwatch();
