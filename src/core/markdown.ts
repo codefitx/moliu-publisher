@@ -87,7 +87,10 @@ markdown.renderer.rules.html_inline = (tokens, index) => escapeRawHtml(tokens[in
 markdown.inline.ruler.before("image", "vault_image", (state, silent) => {
   const match = /^!\[\[([^\]\n]+)\]\]/.exec(state.src.slice(state.pos));
   if (!match) return false;
-  const [path, caption = ""] = match[1].split("|");
+  const [rawPath, rawCaption = ""] = match[1].split("|");
+  const path = rawPath.trim();
+  const caption = rawCaption.trim();
+  if (!path) return false;
   if (!silent) {
     const token = state.push("image", "img", 0);
     token.attrs = [["src", markdown.normalizeLink(path)], ["alt", ""], ["data-moliu-embed", match[0]]];

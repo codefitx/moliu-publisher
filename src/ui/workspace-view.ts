@@ -5,6 +5,7 @@ import { prepareArticle } from "../core/article";
 import { saveImportedCover } from "../core/attachments";
 import { copyImageToClipboard, copyPlainText, copyRichText } from "../core/clipboard";
 import { remoteImageProblem } from "../core/wechat-draft";
+import { estimateDraftHtmlSize } from "../core/wechat-api";
 import { createImageBundle, handoffFilename, imageLocation, imageSummary } from "../core/image-handoff";
 import { generateCover } from "../core/cover";
 import { mergeIssues, preflightHash, runPreflight, summarize, type PreflightInput, type PreflightIssue, type PreflightReport } from "../core/preflight";
@@ -266,7 +267,6 @@ export class EditorialWorkspaceView extends ItemView {
       changed(file);
     }));
     this.registerEvent(this.app.vault.on("create", changed));
-    this.registerEvent(this.app.vault.on("delete", file => this.handleDelete(file.path)));
     // Pasting can insert the link before Obsidian has indexed its attachment.
     this.registerEvent(this.app.metadataCache.on("changed", file => {
       if (file.path === this.articleFile?.path) this.scheduleSourceRefresh();
@@ -745,7 +745,7 @@ export class EditorialWorkspaceView extends ItemView {
     }
   }
   async sendDraft(): Promise<void> {
-    if (!this.article || !this.articleFile || this.drafting || this.loading) return;
+    if (this.closed || !this.articleFile || this.drafting || this.loading) return;
     const appId = (this.plugin.settings.wechatAppId || "").trim();
     const secret = this.plugin.getWechatSecret();
     if (!appId || !secret) {
@@ -784,6 +784,15 @@ export class EditorialWorkspaceView extends ItemView {
     if (remoteProblem) {
       new Notice(remoteProblem);
       if (this.panelMode !== "images") this.openPanel("images", this.imagesButton ?? this.contentEl);
+      return;
+    }
+    const estimated = estimateDraftHtmlSize(article.html, 40);
+    if (estimated.characters >= 20000) {
+      new Notice(`正文约 ${estimated.characters} 字符，超过公众号草稿接口的 2 万字符上限；请拆分文章或压缩内容。`);
+      return;
+    }
+    if (estimated.bytes >= 1024 * 1024) {
+      new Notice(`正文约 ${Math.round(estimated.bytes / 1024)} KB，超过公众号草稿接口的 1 MB 上限；请拆分文章或压缩内容。`);
       return;
     }
     const summary = buildDraftSummary({ article, draft, coverFile, appId, accountId: this.plugin.settings.wechatAccountId || "" });
@@ -900,12 +909,18 @@ export class EditorialWorkspaceView extends ItemView {
     select.value = this.previewMode === "android" ? "android" : "iphone";
     const surface = new PreviewSurface(modal.contentEl); let oneToOne = false;
     surface.setLayout(this.previewLayout);
-    const apply = () => { surface.setMode(select.value as PreviewMode, oneToOne); surface.render(this.article?.html || "", getPublisherTheme(this.draft.theme).styles.body, this.draft, false); };
-    const fit = this.button(controls, "适应窗口", () => { oneToOne = false; apply(); });
-    const full = this.button(controls, "100%", () => { oneToOne = true; apply(); });
-    const update = () => { fit.setAttribute("aria-pressed", String(!oneToOne)); full.setAttribute("aria-pressed", String(oneToOne)); };
-    controls.addEventListener("click", update); select.addEventListener("change", apply);
-    modal.onClose = () => surface.destroy(); modal.open(); apply(); update();
+    const render = (preserveScroll: boolean) => { surface.setMode(select.value as PreviewMode, oneToOne); surface.render(this.article?.html || "", getPublisherTheme(this.draft.theme).styles.body, this.draft, preserveScroll); };
+    const updateZoom = () => {
+      surface.setMode(select.value as PreviewMode, oneToOne);
+      fit.setAttribute("aria-pressed", String(!oneToOne));
+      full.setAttribute("aria-pressed", String(oneToOne));
+    };
+    const fit = this.button(controls, "适应窗口", () => { oneToOne = false; updateZoom(); });
+    const full = this.button(controls, "100%", () => { oneToOne = true; updateZoom(); });
+    select.addEventListener("change", () => render(true));
+    modal.onClose = () => surface.destroy(); modal.open(); render(false);
+    fit.setAttribute("aria-pressed", "true");
+    full.setAttribute("aria-pressed", "false");
   }
   async copyArticle(): Promise<void> {
     if (this.closed || this.copying) return;

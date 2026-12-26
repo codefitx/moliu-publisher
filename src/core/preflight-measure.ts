@@ -36,17 +36,16 @@ async function measurePreflightNow(html: string, bodyStyle: string): Promise<Pre
   host.setAttribute("aria-hidden", "true");
   host.setAttribute("inert", "");
   host.style.cssText = HOST_STYLE;
+  const wrapper = createArticle(html, bodyStyle);
+  host.append(wrapper);
   document.body.append(host);
   try {
     for (const width of MEASURE_WIDTHS) {
       host.style.width = `${width}px`;
-      host.replaceChildren();
-      const wrapper = createArticle(html, bodyStyle);
-      host.append(wrapper);
       await nextFrame();
       issues.push(...checkWidth(articleRoot(wrapper), width));
     }
-    issues.push(...await checkDark(html, bodyStyle));
+    issues.push(...await checkDark(host));
   } finally {
     host.remove();
   }
@@ -92,7 +91,7 @@ function checkWidth(root: HTMLElement, width: number): PreflightIssue[] {
   }];
 }
 
-async function checkDark(html: string, bodyStyle: string): Promise<PreflightIssue[]> {
+async function checkDark(host: HTMLElement): Promise<PreflightIssue[]> {
   const api = await loadDarkmode();
   if (!api) {
     return [{
@@ -103,17 +102,12 @@ async function checkDark(html: string, bodyStyle: string): Promise<PreflightIssu
       detail: "官方深色算法没有加载成功；本次只完成了结构、宽度和图片检查。",
     }];
   }
-  const host = document.createElement("div");
-  host.setAttribute("aria-hidden", "true");
-  host.setAttribute("inert", "");
-  host.style.cssText = `${HOST_STYLE}width:${DARK_WIDTH}px;`;
-  host.append(createArticle(html, bodyStyle));
+  host.style.width = `${DARK_WIDTH}px`;
   const root = document.documentElement;
   const body = document.body;
   const rootAttributes = snapshotAttributes(root);
   const bodyAttributes = snapshotAttributes(body);
   const previousStyles = new Set(document.querySelectorAll("style"));
-  body.append(host);
   const nodes = [...host.querySelectorAll<HTMLElement>("*")];
   const errors: string[] = [];
   try {
@@ -148,7 +142,6 @@ async function checkDark(html: string, bodyStyle: string): Promise<PreflightIssu
     // Reset the algorithm's state as well as its classes and stylesheet so the
     // next article can be converted from light mode again.
     try { api.reset?.(nodes); } catch { /* cleanup must not mask a result */ }
-    host.remove();
     for (const style of document.querySelectorAll("style")) {
       // The algorithm names its generated stylesheet; leave other plugins'
       // styles alone if they appear at the same time.

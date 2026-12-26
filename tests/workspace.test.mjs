@@ -21,8 +21,8 @@ const result = await build({
         async setState() {}
         registerEvent() {}
       }
-      export class Notice {}
-      export class Modal {}
+      export class Notice { constructor(message) { (globalThis.__moliuWorkspaceNotices ||= []).push(message); } }
+      export class Modal { open() { globalThis.__moliuModalOpens = (globalThis.__moliuModalOpens || 0) + 1; } close() {} }
       export class Setting {
         setName() { return this; } setDesc() { return this; } addText() { return this; }
         addButton() { return this; } addToggle() { return this; }
@@ -270,9 +270,10 @@ test('attachment creation, replacement and removal update only the referring art
   globalThis.__moliuPrepare = async (_app, _settings, { file }) => ({ ...prepared(file), markdown: 'image revision ' + ++revision,
     images: [{ kind: 'local', source: 'assets/Pasted image.png' }] });
   const v = view(); v.app.vault.cachedRead = async () => '![[Pasted image.png]]'; v.setArticleFile(A); await v.refresh();
-  for (const event of ['create', 'modify', 'delete']) {
+  for (const event of ['create', 'modify']) {
     v.app.vault.trigger(event, { path: 'assets/Pasted image.png' }); await flush(v);
   }
+  v.handleDelete('assets/Pasted image.png'); await flush(v);
   assert.equal(revision, 4); assert.equal(v.surface.frame.srcdoc, 'a:image revision 4');
   v.app.vault.trigger('create', { path: 'assets/generated-mermaid.png' });
   v.app.vault.trigger('modify', { path: 'assets/unrelated.png' });
@@ -592,4 +593,26 @@ test('readSource falls back to cachedRead when sourceEditor tab is closed', asyn
   v.app.vault.trigger('modify', A);
   await flush(v);
   assert.equal(v.surface.frame.srcdoc, 'a:disk content');
+});
+
+test('sendDraft refreshes when article is null and rejects oversized HTML before opening confirmation modal', async () => {
+  globalThis.__moliuWorkspaceNotices = [];
+  globalThis.__moliuModalOpens = 0;
+  globalThis.__moliuPrepare = async (_app, _settings, { file }) => ({
+    ...prepared(file),
+    markdown: `<section><p>${'字'.repeat(20000)}</p></section>`,
+  });
+  const p = plugin();
+  p.settings.wechatAppId = 'wx-test';
+  p.getWechatSecret = () => 'secret-value';
+  const v = view(p);
+  const files = new Map([[A.path, A], [cover.path, cover]]);
+  v.app.vault.getFileByPath = (path) => files.get(path) ?? null;
+  v.setArticleFile(A);
+  v.draft.coverPath = cover.path;
+  assert.equal(v.article, null);
+  await v.sendDraft();
+  assert.ok(v.article, 'sendDraft should refresh the article when starting from null');
+  assert.equal(globalThis.__moliuModalOpens, 0);
+  assert.ok(globalThis.__moliuWorkspaceNotices.some((msg) => /2 万字符/.test(msg)), `expected size notice, got: ${globalThis.__moliuWorkspaceNotices.join('; ')}`);
 });

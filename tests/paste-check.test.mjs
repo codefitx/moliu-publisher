@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
 import { readFileSync } from "node:fs";
 import { comparePastedHtml, countsOf } from "../src/core/paste-check.ts";
+import { renderDocument } from "../src/core/markdown.ts";
 
 const dom = new JSDOM();
 const previousParser = globalThis.DOMParser;
@@ -149,4 +150,20 @@ test("flattened code paragraphs keep br line breaks and blank-line placeholders 
   assert.equal(report.status, "pass");
   assert.equal(report.originalTextLength, report.pastedTextLength);
   assert.ok(!report.items.some((item) => item.id === "paste:code-breaks"));
+});
+
+test("renderDocument blank code line wrapped in leaf is counted once and uppercase DATA:image/ is detected", () => {
+  const html = renderDocument("```js\nconst a = 1;\n\nconst b = 2;\n```\n\n![图](DATA:image/png;base64,AA==)", "T", "", "", "", "");
+  assert.equal(countsOf(html).codeBreaks, 2);
+  assert.equal(countsOf(html).dataImage, 1);
+
+  const unwrapped = html.replace(/<span leaf=""[^>]*><br><\/span>/g, "<br>");
+  const report = comparePastedHtml(html, unwrapped);
+  assert.ok(!report.items.some((item) => item.id === "paste:code-breaks"));
+  assert.equal(report.status, "pass");
+
+  const flattened = html
+    .replace(/<p data-moliu-code-line=""[^>]*><span leaf=""[^>]*>(?:<br>|(.*?))<\/span><\/p>/g, (_, text = "") => `${text}<br>`)
+    .replace(/<br>(<\/section>)/, "$1");
+  assert.equal(countsOf(flattened).codeBreaks, 2);
 });

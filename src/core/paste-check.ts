@@ -126,8 +126,8 @@ export function countsOf(html: string): PasteCounts {
     // A lone <br> in a code-line paragraph is a blank line already counted in
     // structural; other <br>s survive when an editor flattens lines into one p.
     const inline = Array.from(block.querySelectorAll("br")).filter((br) => {
-      const parent = br.parentElement;
-      return !(parent?.hasAttribute("data-moliu-code-line") && parent.childNodes.length === 1);
+      const line = br.closest("[data-moliu-code-line], p");
+      return !(line && block.contains(line) && !(line.textContent || "").trim() && line.querySelectorAll("br").length === 1);
     }).length;
     return total + structural + inline;
   }, 0);
@@ -152,7 +152,7 @@ export function countsOf(html: string): PasteCounts {
     list: count("ul,ol"),
     quote: count("blockquote"),
     image: count("img"),
-    dataImage: count('img[src^="data:image/"]'),
+    dataImage: count('img[src^="data:image/" i]'),
     imageDataW: count("img[data-w]"),
     link: count("a[href]"),
     bold: count("strong,b"),

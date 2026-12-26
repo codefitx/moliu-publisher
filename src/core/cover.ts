@@ -34,9 +34,16 @@ export function renderCoverSvg({ title, label, number, accountName, legacyDecora
   const accent = ACCENTS[Array.from(displayLabel).reduce((sum, char) => sum + (char.codePointAt(0) || 0), 0) % ACCENTS.length];
   const lines = wrapTitle(title);
   if (!lines.length) throw new Error("请先填写封面标题。");
-  if (lines.length > 3 || lines.some(line => Array.from(line).reduce((n, c) => n + (/[A-Za-z0-9\s]/.test(c) ? .6 : 1), 0) > 24)) throw new Error("标题最多排三行，请缩短文字或用 | 调整分行。");
-  const fontSize = lines.length > 2 ? 33 : 41;
-  const titleSvg = lines.map((line, index) => `<text x="45" y="${lines.length > 2 ? 137 + index * 47 : 181 + index * 56}" class="title" font-size="${fontSize}">${escapeHtml(line)}</text>`).join("");
+  const lineUnits = lines.map((line) => Array.from(line).reduce((n, c) => n + (/[A-Za-z0-9\s]/.test(c) ? 0.6 : 1), 0));
+  if (lines.length > 3 || lineUnits.some((units) => units > 24)) throw new Error("标题最多排三行，请缩短文字或用 | 调整分行。");
+  const maxUnits = Math.max(...lineUnits);
+  const baseFontSize = lines.length > 2 ? 33 : 41;
+  const fontSize = Math.max(22, Math.min(baseFontSize, Math.floor(595 / Math.max(1, maxUnits))));
+  const lineStep = Math.round(fontSize * 1.38);
+  const startY = lines.length > 2 ? 147 : 181;
+  const titleSvg = lines
+    .map((line, index) => `<text x="45" y="${startY + index * lineStep}" class="title" font-size="${fontSize}">${escapeHtml(line)}</text>`)
+    .join("");
   const labelUnits = Array.from(displayLabel).reduce((sum, ch) => sum + (/[\x20-\x7e]/.test(ch) ? 0.62 : 1.05), 0);
   const pillWidth = displayLabel ? Math.max(88, Math.min(480, Math.ceil(labelUnits * 14 + 32))) : 0;
   const numberX = displayLabel ? 45 + pillWidth + 14 : 45;

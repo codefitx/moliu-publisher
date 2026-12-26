@@ -68,3 +68,19 @@ test("cover pill expands for long labels, aligns standalone numbers, and omits h
   const numberOnlySvg = renderCoverSvg({ title: "标题", label: "", number: "03" });
   assert.match(numberOnlySvg, /<text x="45" y="53"[^>]*>\/ 03<\/text>/);
 });
+
+test("cover title shrinks to stay clear of the right motif and lowers 3-line titles", () => {
+  const twoLine = renderCoverSvg({ title: "用Obsidian高效排版并一键发布公众号文章实战指南", label: "实战", number: "01" });
+  const twoLineFont = Number(/class="title" font-size="(\d+)"/.exec(twoLine)?.[1]);
+  assert.ok(twoLineFont < 41, `expected shrunk font size for 16-unit line, got ${twoLineFont}`);
+  assert.ok(45 + 16 * twoLineFont <= 645, `title should stop before right motif: ${45 + 16 * twoLineFont}`);
+
+  const manualLine = "一二三四五六七八九十一二三四五六七八九十一二三四";
+  const manualSvg = renderCoverSvg({ title: `${manualLine}|短行`, label: "", number: "" });
+  const manualFont = Number(/class="title" font-size="(\d+)"/.exec(manualSvg)?.[1]);
+  assert.ok(45 + 24 * manualFont <= 645, `24-unit manual line should fit before right motif: ${45 + 24 * manualFont}`);
+
+  const threeLine = renderCoverSvg({ title: "第一行|第二行|第三行", label: "", number: "" });
+  const firstY = Number(/<text x="45" y="(\d+)" class="title"/.exec(threeLine)?.[1]);
+  assert.ok(firstY >= 145, `3-line title should sit cleanly below account line: y=${firstY}`);
+});

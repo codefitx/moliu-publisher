@@ -112,7 +112,7 @@ export default class EditorialPublisherPlugin extends Plugin {
       checkCallback: (checking) => {
         if (!this.hasActiveMarkdownFile()) return false;
         if (!checking) {
-          void this.activateView().then((view) => view.copyArticle()).catch((error: unknown) => this.reportError(error));
+          void this.activateView({ refresh: false }).then((view) => view.copyArticle()).catch((error: unknown) => this.reportError(error));
         }
         return true;
       },
@@ -134,7 +134,7 @@ export default class EditorialPublisherPlugin extends Plugin {
       checkCallback: (checking) => {
         if (!this.hasActiveMarkdownFile()) return false;
         if (!checking) {
-          void this.activateView().then((view) => view.sendDraft()).catch((error: unknown) => this.reportError(error));
+          void this.activateView({ refresh: false }).then((view) => view.sendDraft()).catch((error: unknown) => this.reportError(error));
         }
         return true;
       },
@@ -212,9 +212,9 @@ export default class EditorialPublisherPlugin extends Plugin {
   private openEditor(): Promise<EditorialWorkspaceView> { return this.openWorkbench("main"); }
 
   /** Workbench for an action on the current note: used where it is, opened on the right when closed. */
-  activateView(): Promise<EditorialWorkspaceView> { return this.openWorkbench(); }
+  activateView(options?: { refresh?: boolean }): Promise<EditorialWorkspaceView> { return this.openWorkbench(undefined, options); }
 
-  private async openWorkbench(side?: "right" | "main"): Promise<EditorialWorkspaceView> {
+  private async openWorkbench(side?: "right" | "main", options: { refresh?: boolean } = {}): Promise<EditorialWorkspaceView> {
     const { leaf, existed } = await this.workbenchLeaf(side);
     await this.app.workspace.revealLeaf(leaf);
     if (leaf.isDeferred) await leaf.loadIfDeferred();
@@ -228,7 +228,7 @@ export default class EditorialPublisherPlugin extends Plugin {
     const loaded = view.getState().file;
     if (existed || (active?.extension === "md" && loaded !== active.path)) {
       if (view.shouldFollow()) view.setArticleFile(active);
-      await view.refresh();
+      if (options.refresh !== false) await view.refresh();
     }
     return view;
   }

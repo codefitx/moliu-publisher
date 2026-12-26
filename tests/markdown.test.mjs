@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { extractTitle, stripTitle, stripTitleWithMap } from "../src/core/markdown.ts";
+import { extractTitle, imageReferences, stripTitle, stripTitleWithMap } from "../src/core/markdown.ts";
 
 test("extractTitle reads the first level-one heading after frontmatter", () => {
   const content = "---\ntype: article\n---\n# 真正的标题\n\n正文";
@@ -57,4 +57,11 @@ test("stripTitleWithMap preserves leading indentation on the first body line", (
   const stripped = stripTitleWithMap(content);
   assert.equal(stripped.body, "    const x = 1;\n");
   assert.deepEqual(stripped.lineMap, [3, 4]);
+});
+
+test("imageReferences trims spaces around wiki image path and caption", () => {
+  assert.deepEqual(imageReferences("![[photo.png | 400]]\n![[ photo.png | 架构图 ]]"), [
+    { source: "photo.png", label: "", wiki: true },
+    { source: "photo.png", label: "架构图", wiki: true },
+  ]);
 });

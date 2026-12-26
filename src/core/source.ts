@@ -75,34 +75,6 @@ export function isWithinRanges(index: number, ranges: SourceRange[]): boolean {
   return false;
 }
 
-/**
- * Expand reference-style images that point at local files into inline images.
- * Runtime-only URLs are left alone; markdown-it can render them as-is.
- */
-export function expandLocalReferenceImages(content: string): string {
-  const ranges = findProtectedRanges(content);
-  const definitions = collectLocalReferenceDefinitions(content, ranges);
-  if (!definitions.size) return content;
-
-  const pattern = /!\[([^\]]*)\]\[([^\]]*)\]|!\[(?!\[)([^\]]+)\](?!\()/g;
-  let result = "";
-  let cursor = 0;
-
-  for (const match of content.matchAll(pattern)) {
-    const index = match.index;
-    if (index === undefined || isWithinRanges(index, ranges)) continue;
-    const fullReference = match[2] !== undefined;
-    const alt = fullReference ? match[1] : match[3];
-    const label = fullReference ? match[2] || match[1] : match[3];
-    const url = definitions.get(normalizeLabel(label));
-    if (!url) continue;
-    result += content.slice(cursor, index) + `![${alt}](${formatDestination(url)})`;
-    cursor = index + match[0].length;
-  }
-
-  return result + content.slice(cursor);
-}
-
 function isClosingFence(line: string, fence: { char: string; length: number }): boolean {
   const closing = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
   return !!closing && closing[1][0] === fence.char && closing[1].length >= fence.length;
@@ -146,30 +118,4 @@ function findInlineCodeRanges(line: string, lineStart: number): SourceRange[] {
   }
 
   return ranges;
-}
-
-function collectLocalReferenceDefinitions(content: string, ranges: SourceRange[]): Map<string, string> {
-  const definitions = new Map<string, string>();
-  const pattern = /^ {0,3}\[([^\]]+)\]:[ \t]*(?:<([^>]+)>|(\S+))/gm;
-
-  for (const match of content.matchAll(pattern)) {
-    if (match.index === undefined || isWithinRanges(match.index, ranges)) continue;
-    const url = match[2] ?? match[3];
-    if (!url || !isLocalDestination(url)) continue;
-    definitions.set(normalizeLabel(match[1]), url);
-  }
-
-  return definitions;
-}
-
-function normalizeLabel(label: string): string {
-  return label.trim().replace(/\s+/g, " ").toLowerCase();
-}
-
-function isLocalDestination(url: string): boolean {
-  return !/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(url);
-}
-
-function formatDestination(url: string): string {
-  return /\s/.test(url) ? `<${url}>` : url;
 }

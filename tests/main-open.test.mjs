@@ -281,3 +281,23 @@ test("vault delete removes deleted draft, clears matching coverPath, notifies vi
   assert.equal(h.calls.saves, 2);
   assert.equal(h.plugin.drafts["other.md"].coverPath, null);
 });
+
+test("copy and send-draft commands skip openWorkbench refresh so actions refresh only once", async () => {
+  const h = await host();
+  const leaf = h.opened("right");
+  let copied = 0, sent = 0;
+  leaf.view.copyArticle = async () => { copied += 1; };
+  leaf.view.sendDraft = async () => { sent += 1; };
+
+  await h.plugin.activateView({ refresh: false });
+  assert.deepEqual(leaf.view.follows, ["note.md"]);
+  assert.equal(leaf.view.refreshes, 0);
+
+  h.command("copy-current-wechat-html").checkCallback(false);
+  await settle();
+  h.command("send-draft").checkCallback(false);
+  await settle();
+  assert.equal(copied, 1);
+  assert.equal(sent, 1);
+  assert.equal(leaf.view.refreshes, 0);
+});

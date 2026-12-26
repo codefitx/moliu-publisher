@@ -106,6 +106,17 @@ export async function executeDraftSave(options: DraftSaveOptions): Promise<void>
       readbackNote = `保存后核对失败：${error instanceof Error ? error.message : String(error)}`;
     }
     plugin.cacheWechatCoverMedia(appId, saved.prepared.coverHash, saved.prepared.coverMediaId);
+    const fileExists = Boolean(app.vault.getFileByPath(file.path));
+    const imageNotes = [
+      saved.prepared.remoteImages ? `${saved.prepared.remoteImages} 张外链已转存` : "",
+      saved.prepared.transformedImages ? `${saved.prepared.transformedImages} 张图片已转换或压缩，请检查效果` : "",
+    ].filter(Boolean).join("；");
+    if (!fileExists) {
+      await plugin.persist().catch(() => undefined);
+      notice.hide();
+      new Notice(`草稿已${created ? "保存" : "更新"}，但本地笔记已删除，未回写本地记录。${imageNotes ? `${imageNotes}。` : ""}${readbackNote}。请到公众号后台确认。`, 12000);
+      return;
+    }
     const current = isCurrentFile() ? getCurrentDraft() : plugin.drafts[file.path];
     const merged: ArticleDraft = { ...(current || draft), draftMediaId: mediaId, draftAppId: appId, draftUpdatedAt: Date.now() };
     if (isCurrentFile()) onUpdateCurrentDraft(merged);
@@ -113,10 +124,6 @@ export async function executeDraftSave(options: DraftSaveOptions): Promise<void>
     let savedLocally = true;
     try { await plugin.saveArticleDraft(file.path, merged); }
     catch { savedLocally = false; }
-    const imageNotes = [
-      saved.prepared.remoteImages ? `${saved.prepared.remoteImages} 张外链已转存` : "",
-      saved.prepared.transformedImages ? `${saved.prepared.transformedImages} 张图片已转换或压缩，请检查效果` : "",
-    ].filter(Boolean).join("；");
     new Notice(savedLocally
       ? `草稿已${created ? "保存" : "更新"}${isCurrentFile() ? "" : `到「${file.basename}」`}。${imageNotes ? `${imageNotes}。` : ""}${readbackNote}。请到公众号后台检查正文，再保存重开、生成预览二维码；尚未群发。`
       : "草稿已在微信创建，但本地记录 media_id 失败；请先到后台确认，避免重复创建。", 12000);

@@ -243,3 +243,38 @@ test("preflight warns on draft HTML over 20k chars without counting base64 image
   const imageHeavy = runPreflight({ ...base, html: bigBase64 });
   assert.ok(!ids(imageHeavy).includes("delivery:content-long"));
 });
+
+test("HTTP link after HTTPS link is still reported on the HTTP line", () => {
+  const markdown = "先看 [安全](https://example.com/a)\n再看 [明文](http://insecure.example.com/b)";
+  const report = runPreflight({ ...base, markdown });
+  const httpIssue = report.issues.find((item) => item.id === "links:http");
+  assert.ok(httpIssue);
+  assert.equal(httpIssue.line, 2);
+});
+
+test("image embeds with Obsidian display fragments are not flagged as note embeds", () => {
+  const report = runPreflight({ ...base, markdown: "![[photo.png#center]]\n![[photo.webp#invert|300]]\n![[other-note#heading]]" });
+  const embedIssue = report.issues.find((item) => item.id === "syntax:embed");
+  assert.ok(embedIssue);
+  assert.equal(embedIssue.line, 3);
+  assert.match(embedIssue.detail, /共 1 处/);
+});
+
+test("table long-token check ignores Chinese headers and detects long ASCII tokens in body rows", () => {
+  const chineseHeader = [
+    `| ${"这是一个很长但没有空格的纯中文表格表头说明文字用来验证不会误报长英文单词".repeat(1)} | 简短 |`,
+    "| --- | --- |",
+    "| 内容 | 正常 |",
+  ].join("\n");
+  assert.ok(!ids(runPreflight({ ...base, markdown: chineseHeader })).some((id) => id.startsWith("table:long:")));
+
+  const bodyUrl = [
+    "| 名称 | 链接 |",
+    "| --- | --- |",
+    "| 示例 | https://example.com/very/long/unbroken/path/segment |",
+  ].join("\n");
+  const report = runPreflight({ ...base, markdown: bodyUrl });
+  const longIssue = report.issues.find((item) => item.id.startsWith("table:long:"));
+  assert.ok(longIssue);
+  assert.equal(longIssue.line, 3);
+});

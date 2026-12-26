@@ -219,7 +219,7 @@ function checkSyntax(markdown: string, issues: PreflightIssue[]): void {
   let linksLine: number | undefined;
   for (const match of markdown.matchAll(/(!?)\[\[([^\]\n]+)\]\]/g)) {
     if (match.index === undefined || isWithinRanges(match.index, ranges)) continue;
-    const target = match[2].split("|")[0].trim();
+    const target = match[2].split("|")[0].split("#")[0].trim();
     if (match[1] === "!") {
       if (IMAGE_EXTENSION.test(target)) continue;
       embedded += 1;
@@ -296,9 +296,17 @@ function checkCodeAndTables(markdown: string, issues: PreflightIssue[]): void {
     if (columns > 4) {
       push(issues, { id: `table:wide:${index + 1}`, group: "structure", severity: "warn", title: `表格有 ${columns} 列，手机端可能拥挤`, detail: `第 ${index + 1} 行。可以考虑拆表、减少列，或把表格转成图片。`, line: index + 1, action: "source" });
     }
-    const cells = line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|");
-    if (cells.some((cell) => [...cell.trim()].length > 36 && !/\s/.test(cell.trim()))) {
-      push(issues, { id: `table:long:${index + 1}`, group: "structure", severity: "info", title: "表格里有很长的连续英文", detail: `第 ${index + 1} 行。长单词可能把相邻列挤窄，建议加空格或拆行。`, line: index + 1, action: "source" });
+    let longTokenLine: number | undefined;
+    const hasLongToken = (row: string) => row.trim().replace(/^\|/, "").replace(/\|$/, "").split("|")
+      .some((cell) => /[A-Za-z0-9_./:?&#=%+-]{36,}/.test(cell.trim()));
+    if (hasLongToken(line)) longTokenLine = index + 1;
+    for (let rowIndex = index + 2; longTokenLine === undefined && rowIndex < lines.length; rowIndex += 1) {
+      const row = lines[rowIndex];
+      if (!row.trim() || !row.includes("|") || /^ {0,3}(?:`{3,}|~{3,})/.test(row)) break;
+      if (hasLongToken(row)) longTokenLine = rowIndex + 1;
+    }
+    if (longTokenLine !== undefined) {
+      push(issues, { id: `table:long:${longTokenLine}`, group: "structure", severity: "info", title: "表格里有很长的连续英文", detail: `第 ${longTokenLine} 行。长单词可能把相邻列挤窄，建议加空格或拆行。`, line: longTokenLine, action: "source" });
     }
   }
   if (fence && longLines.length && !fence.mermaid) {
@@ -331,11 +339,12 @@ function checkLinks(markdown: string, issues: PreflightIssue[]): void {
     }
   });
   if (external.length) {
-    const [firstUrl, line] = external[0];
+    const [, line] = external[0];
     const hosts = [...new Set(external.slice(0, 3).map(([url]) => new URL(url).hostname))].join("、");
     push(issues, { id: "links:external", group: "structure", severity: "warn", title: `正文有 ${external.length} 个外部链接`, detail: `公众号正文对外链有白名单限制，粘贴后可能不可点；可放到「阅读原文」或改成纯文本。${hosts ? `例如 ${hosts}。` : ""}`, line, action: "source" });
-    if (!firstUrl.startsWith("https://")) {
-      push(issues, { id: "links:http", group: "structure", severity: "info", title: "有 HTTP 链接", detail: "建议改用 HTTPS 地址。", line, action: "source" });
+    const httpEntry = external.find(([url]) => /^http:\/\//i.test(url));
+    if (httpEntry) {
+      push(issues, { id: "links:http", group: "structure", severity: "info", title: "有 HTTP 链接", detail: "建议改用 HTTPS 地址。", line: httpEntry[1], action: "source" });
     }
   }
   for (const match of markdown.matchAll(/(?<!!)\[[^\]]*\]\(\s*javascript:/gi)) {
