@@ -20,9 +20,20 @@ export function triggerBlobDownload(container: HTMLElement, blob: Blob, filename
   container.win.setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
-export function openImagePreviewModal(app: App, image: ArticleImage, onCopyImage: (image: ArticleImage) => void): void {
+export function openImagePreviewModal(
+  app: App,
+  image: ArticleImage,
+  onCopyImage: (image: ArticleImage) => void,
+  trackModal?: (modal: { close(): void }) => () => void,
+): void {
   if (!image.dataUrl) return;
   const modal = new Modal(app);
+  const untrack = trackModal?.(modal);
+  const prevOnClose = modal.onClose.bind(modal);
+  modal.onClose = () => {
+    untrack?.();
+    prevOnClose();
+  };
   modal.setTitle(`图片 ${image.number}`);
   modal.modalEl.addClass("ml-image-modal");
   modal.contentEl.createEl("img", { cls: "ml-image-large", attr: { src: image.dataUrl, alt: image.label } });

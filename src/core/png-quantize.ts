@@ -58,20 +58,36 @@ export function analyzeImagePixels(rgba: Uint8ClampedArray, width: number, heigh
   let hasAlpha = false;
 
   // Scan alpha and up to 256 exact colors (fast early-exit on color overflow for photos).
-  const stride = totalPixels > 250_000 ? 2 : 1;
-  for (let p = 0; p < totalPixels; p += stride) {
-    const i = p * 4;
-    const a = rgba[i + 3];
-    if (a < 250) hasAlpha = true;
-    if (!overflow) {
-      const r = rgba[i];
-      const g = rgba[i + 1];
-      const b = rgba[i + 2];
-      const key = (((r << 24) | (g << 16) | (b << 8) | a) >>> 0);
-      colorSet.add(key);
-      if (colorSet.size > 256) overflow = true;
+  // Use a checkerboard pattern on large images so even-width images never skip odd columns.
+  const sampledAll = totalPixels <= 250_000;
+  if (sampledAll) {
+    for (let p = 0; p < totalPixels; p += 1) {
+      const i = p * 4;
+      const a = rgba[i + 3];
+      if (a < 250) hasAlpha = true;
+      if (!overflow) {
+        const key = (((rgba[i] << 24) | (rgba[i + 1] << 16) | (rgba[i + 2] << 8) | a) >>> 0);
+        colorSet.add(key);
+        if (colorSet.size > 256) overflow = true;
+      }
+      if (overflow && hasAlpha) break;
     }
-    if (overflow && hasAlpha) break;
+  } else {
+    for (let y = 0; y < height; y += 1) {
+      const row = y * width;
+      for (let x = y & 1; x < width; x += 2) {
+        const i = (row + x) * 4;
+        const a = rgba[i + 3];
+        if (a < 250) hasAlpha = true;
+        if (!overflow) {
+          const key = (((rgba[i] << 24) | (rgba[i + 1] << 16) | (rgba[i + 2] << 8) | a) >>> 0);
+          colorSet.add(key);
+          if (colorSet.size > 256) overflow = true;
+        }
+        if (overflow && hasAlpha) break;
+      }
+      if (overflow && hasAlpha) break;
+    }
   }
 
   // Sample up to ~60,000 horizontal neighbor pairs to measure flat UI / text area ratio.
@@ -95,12 +111,12 @@ export function analyzeImagePixels(rgba: Uint8ClampedArray, width: number, heigh
     if (diff <= 12) flat += 1;
   }
   const flatRatio = sampled > 0 ? flat / sampled : 1;
-  const exactColors = overflow ? null : colorSet.size;
+  const exactColors = sampledAll && !overflow ? colorSet.size : null;
   return {
     hasAlpha,
     exactColors,
     flatRatio,
-    isGraphic: exactColors !== null || flatRatio >= 0.52,
+    isGraphic: !overflow || flatRatio >= 0.52,
   };
 }
 

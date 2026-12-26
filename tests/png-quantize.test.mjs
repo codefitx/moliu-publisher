@@ -180,3 +180,21 @@ test("encodeQuantizedPng splits cleanly on alpha boundary so opaque pixels stay 
   }
   assert.equal(decodeIndexedPngPixel(chunks, 4, 0)[3], 0);
 });
+
+test("analyzeImagePixels samples odd columns on large even-width images and marks exactColors null when subsampled", () => {
+  const w = 512, h = 512; // > 250_000 pixels, even width
+  const rgba = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < w * h; i += 1) {
+    rgba[i * 4] = 255;
+    rgba[i * 4 + 1] = 255;
+    rgba[i * 4 + 2] = 255;
+    rgba[i * 4 + 3] = 255;
+  }
+  // Place translucent edge pixel exclusively in the rightmost odd column on an odd row (y=1, x=511).
+  const target = (1 * w + (w - 1)) * 4;
+  rgba[target + 3] = 120;
+  const analysis = analyzeImagePixels(rgba, w, h);
+  assert.equal(analysis.hasAlpha, true);
+  assert.equal(analysis.exactColors, null);
+  assert.equal(analysis.isGraphic, true);
+});

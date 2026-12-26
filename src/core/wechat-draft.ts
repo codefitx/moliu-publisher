@@ -121,9 +121,9 @@ export async function prepareDraft(source: DraftSource): Promise<DraftPrepared> 
         try {
           const decoded = decodeImageData(src);
           const mime = imageMime(`image.${decoded.extension}`) || "image/png";
-          const alreadyPreparedLocal = source.images.some((item) => item.kind === "local" && item.dataUrl === src);
+          const alreadyPrepared = source.images.some((item) => (item.kind === "local" || item.optimized === true) && item.dataUrl === src);
           const effectivePreset: ImageOptimizationPreset =
-            alreadyPreparedLocal && (mime === "image/png" || mime === "image/jpeg") && decoded.bytes.byteLength < WECHAT_IMAGE_LIMIT
+            alreadyPrepared && (mime === "image/png" || mime === "image/jpeg") && decoded.bytes.byteLength < WECHAT_IMAGE_LIMIT
               ? "off"
               : (source.imageOptimization ?? "off");
           const normalized = await normalizeWechatImage(decoded.bytes, mime, undefined, effectivePreset);

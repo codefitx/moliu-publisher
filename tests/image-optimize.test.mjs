@@ -256,3 +256,91 @@ test("sub-MB maxBytes reports limit in KB instead of rounding to 0 MB", async ()
     /400 KB/,
   );
 });
+
+test("readImageDimensions parses compact 25-byte lossless VP8L WebP headers", () => {
+  const webp = new Uint8Array(25);
+  webp.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+  webp.set([0x57, 0x45, 0x42, 0x50], 8); // WEBP
+  webp.set([0x56, 0x50, 0x38, 0x4c], 12); // VP8L
+  webp[20] = 0x2f;
+  const widthMinus1 = 319;
+  const heightMinus1 = 179;
+  const bits = widthMinus1 | (heightMinus1 << 14);
+  new DataView(webp.buffer).setUint32(21, bits, true);
+  assert.deepEqual(readImageDimensions(webp, "image/webp"), { width: 320, height: 180 });
+});
+
+test("oversized transparent PNG tries 0.55x PNG before falling back to white-matted JPEG", async () => {
+  const raw = makePngHeader(1400, 900, 2 * 1024 * 1024, 6);
+  const blobMimes = [];
+  let imageDataCalls = 0;
+  globalThis.createImageBitmap = async () => ({ width: 1400, height: 900, close() {} });
+  globalThis.createEl = () => ({
+    width: 0,
+    height: 0,
+    getContext: () => ({
+      imageSmoothingEnabled: true,
+      imageSmoothingQuality: "high",
+      drawImage() {},
+      clearRect() {},
+      fillRect() {},
+      fillStyle: "",
+      getImageData: (_x, _y, w, h) => {
+        imageDataCalls += 1;
+        // Return alpha pixel for initial analyzeImagePixels, then throw so encodePngAt uses canvas.toBlob sizes.
+        if (imageDataCalls > 1) throw new Error("force canvas png fallback");
+        const data = new Uint8ClampedArray(w * h * 4);
+        data.fill(255);
+        data[3] = 0;
+        return { data };
+      },
+    }),
+    toBlob(resolve, mime) {
+      blobMimes.push(`${mime}:${this.width}`);
+      if (mime === "image/png") {
+        // Too big at 1400, 1190 (0.85x), 980 (0.7x); fits under 1 MB at 770 (0.55x)
+        const size = this.width <= 800 ? 600 * 1024 : 1200 * 1024;
+        resolve(new Blob([new Uint8Array(size)], { type: mime }));
+      } else {
+        resolve(new Blob([new Uint8Array(200 * 1024)], { type: mime }));
+      }
+    },
+  });
+  const res = await optimizeImage(raw, "image/png", { preset: "wechat-hd", maxBytes: 1024 * 1024 });
+  assert.equal(res.transformed, true);
+  assert.equal(res.mime, "image/png");
+  assert.equal(res.width, 770);
+  assert.equal(blobMimes.some((entry) => entry.startsWith("image/jpeg")), false);
+});
+
+test("oversized opaque PNG reuses full-resolution JPEG candidate without encoding scale=1 JPEG twice", async () => {
+  const raw = makePngHeader(1400, 900, 2 * 1024 * 1024, 6);
+  const jpegSizes = [];
+  globalThis.createImageBitmap = async () => ({ width: 1400, height: 900, close() {} });
+  globalThis.createEl = () => ({
+    width: 0,
+    height: 0,
+    getContext: () => ({
+      imageSmoothingEnabled: true,
+      imageSmoothingQuality: "high",
+      drawImage() {},
+      clearRect() {},
+      fillRect() {},
+      fillStyle: "",
+    }),
+    toBlob(resolve, mime) {
+      if (mime === "image/png") {
+        resolve(new Blob([new Uint8Array(1200 * 1024)], { type: mime }));
+      } else {
+        jpegSizes.push(this.width);
+        // Fits under 1 MB, but >= 0.55 * 1200 KB (660 KB) so initial guard does not accept immediately.
+        resolve(new Blob([new Uint8Array(800 * 1024)], { type: mime }));
+      }
+    },
+  });
+  const res = await optimizeImage(raw, "image/png", { preset: "wechat-hd", maxBytes: 1024 * 1024 });
+  assert.equal(res.transformed, true);
+  assert.equal(res.mime, "image/jpeg");
+  assert.equal(res.width, 1400);
+  assert.deepEqual(jpegSizes, [1400]);
+});

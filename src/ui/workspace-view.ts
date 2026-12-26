@@ -92,6 +92,7 @@ export class EditorialWorkspaceView extends ItemView {
   private suppressSourceRefresh = false;
   private optimizeModalOpen = false;
   private needsRefresh = false;
+  private draftSaveFailed = false;
   private pendingExternalSync: { imageOptimizationChanged: boolean } | null = null;
   private refreshVersion = 0;
   private closed = false;
@@ -125,7 +126,7 @@ export class EditorialWorkspaceView extends ItemView {
     }
   }
   handleDelete(path: string): void {
-    if (this.draft.coverPath === path) {
+    if (this.draft.coverPath === path && !this.app.vault.getFileByPath?.(path)) {
       this.draft.coverPath = null;
       this.showCover();
       this.preflightStale = true;
@@ -137,6 +138,7 @@ export class EditorialWorkspaceView extends ItemView {
       this.refreshVersion++; this.savedVersion++;
       this.loading = false;
       this.needsRefresh = false;
+      this.draftSaveFailed = false;
       this.pendingExternalSync = null;
       this.articleFile = null; this.article = null; this.sourceEditor = null;
       this.sourceImageLinks = []; this.sourceBody = ""; this.sourceLineMap = []; this.sourceLineOffset = 0;
@@ -154,6 +156,24 @@ export class EditorialWorkspaceView extends ItemView {
   }
   private isInteractionBusy(): boolean {
     return this.busy || this.drafting || this.preparingDraft || this.copying;
+  }
+  private hasActiveDraftEditorFocus(): boolean {
+    if (this.panelMode !== "info" && this.panelMode !== "cover") return false;
+    const active = this.panel?.ownerDocument?.activeElement ?? null;
+    if (!active) return false;
+    const inInfo = Boolean(this.infoPanel && typeof this.infoPanel.contains === "function" && this.infoPanel.contains(active));
+    const inCover = Boolean(this.coverPanel && typeof this.coverPanel.contains === "function" && this.coverPanel.contains(active));
+    return inInfo || inCover;
+  }
+  private shouldDeferExternalSync(): boolean {
+    return this.isInteractionBusy() || this.draftSaveFailed || this.hasActiveDraftEditorFocus();
+  }
+  private flushPendingExternalSync(): void {
+    if (this.pendingExternalSync && !this.closed && !this.shouldDeferExternalSync()) {
+      const pending = this.pendingExternalSync;
+      this.pendingExternalSync = null;
+      this.handleExternalSettingsChange(pending.imageOptimizationChanged);
+    }
   }
   private draftsEqual(a: ArticleDraft, b: ArticleDraft): boolean {
     const keys: (keyof ArticleDraft)[] = [
@@ -173,7 +193,7 @@ export class EditorialWorkspaceView extends ItemView {
       this.updateActions();
       return;
     }
-    if (this.isInteractionBusy()) {
+    if (this.shouldDeferExternalSync()) {
       this.pendingExternalSync = {
         imageOptimizationChanged: Boolean(this.pendingExternalSync?.imageOptimizationChanged || imageOptimizationChanged),
       };
@@ -226,6 +246,7 @@ export class EditorialWorkspaceView extends ItemView {
     if (file?.extension !== "md" || this.articleFile === file) return;
     this.cancelScheduledRender(); this.cancelSourceRefresh(); this.sourceImageLinks = []; this.sourceEditor = null; this.sourceBody = ""; this.sourceLineMap = []; this.sourceLineOffset = 0; this.refreshVersion++; this.savedVersion++;
     this.articleFile = file; this.article = null; this.undo = null;
+    this.draftSaveFailed = false;
     this.pendingExternalSync = null;
     this.draft = { ...this.plugin.getDraft(file.path) };
     const hasSavedDraft = Boolean(this.plugin.drafts[file.path]);
@@ -297,6 +318,9 @@ export class EditorialWorkspaceView extends ItemView {
     this.surface = new PreviewSurface(body, () => this.expandPreview(), layout => { this.previewLayout = layout; this.app.workspace.requestSaveLayout(); });
     this.surface.setLayout(this.previewLayout);
     this.panel = body.createDiv({ cls: "ml-panel", attr: { role: "region", "aria-label": "本篇排版" } }); this.panel.hide();
+    this.panel.addEventListener("focusout", () => {
+      this.contentEl.win?.setTimeout(() => this.flushPendingExternalSync(), 0);
+    });
     const panelHeader = this.panel.createDiv({ cls: "ml-panel-header" });
     this.iconButton(panelHeader, "返回预览", "arrow-left", () => this.closePanel());
     this.panelTitle = panelHeader.createEl("h2"); this.iconButton(panelHeader, "关闭面板", "x", () => this.closePanel());
@@ -461,11 +485,11 @@ export class EditorialWorkspaceView extends ItemView {
   private chooseNote(): void {
     const files = this.app.vault.getMarkdownFiles();
     const choose = (file: TFile) => { this.setArticleFile(file); void this.refresh(); };
-    new class extends FuzzySuggestModal<TFile> {
+    this.openTrackedModal(new class extends FuzzySuggestModal<TFile> {
       getItems(): TFile[] { return files; }
       getItemText(file: TFile): string { return file.path; }
       onChooseItem(file: TFile): void { choose(file); }
-    }(this.app).open();
+    }(this.app));
   }
   private openPanel(mode: "info" | "cover" | "images" | "preflight", opener: HTMLElement): void {
     if (this.panelMode === mode) { this.closePanel(); return; }
@@ -481,6 +505,7 @@ export class EditorialWorkspaceView extends ItemView {
   private closePanel(focus = true): void {
     this.panelMode = null; this.panel?.hide(); this.updatePanelInert(); this.updateExpanded();
     if (focus) this.panelOpener?.focus({ preventScroll: true });
+    this.flushPendingExternalSync();
   }
   private updateExpanded(): void {
     this.shell?.querySelectorAll<HTMLElement>("[data-panel]").forEach(button => button.setAttribute("aria-expanded", String(button.dataset.panel === this.panelMode)));
@@ -523,9 +548,15 @@ export class EditorialWorkspaceView extends ItemView {
     this.statusEl?.setText("排版保存中…");
     this.statusEl?.setAttribute("title", "正在保存本篇排版");
     void this.plugin.saveArticleDraft(this.articleFile.path, this.draft).then(() => {
-      if (!this.closed && version === this.savedVersion) { this.statusEl?.setText("排版已保存"); this.statusEl?.setAttribute("title", "本篇排版设置已保存到 Obsidian"); }
+      if (!this.closed && version === this.savedVersion) {
+        this.draftSaveFailed = false;
+        this.statusEl?.setText("排版已保存");
+        this.statusEl?.setAttribute("title", "本篇排版设置已保存到 Obsidian");
+        this.flushPendingExternalSync();
+      }
     }).catch(() => {
       if (!this.closed && version === this.savedVersion) {
+        this.draftSaveFailed = true;
         this.statusEl?.setText("排版未保存"); this.statusEl?.setAttribute("title", "排版保存失败，请重试"); this.message("排版设置未保存，当前修改仍保留。", true);
         if (this.messageEl) this.button(this.messageEl, "重试保存", () => this.saveDraft());
       }
@@ -615,11 +646,7 @@ export class EditorialWorkspaceView extends ItemView {
     const optimizeButton = this.imagesPanel?.querySelector<HTMLButtonElement>('[data-action="optimize-local"]');
     if (optimizeButton) optimizeButton.disabled = this.busy || this.optimizeModalOpen || this.loading;
     this.updatePreflightStatus();
-    if (this.pendingExternalSync && !this.closed && !this.isInteractionBusy()) {
-      const pending = this.pendingExternalSync;
-      this.pendingExternalSync = null;
-      this.handleExternalSettingsChange(pending.imageOptimizationChanged);
-    }
+    this.flushPendingExternalSync();
   }
   private clearPreviewError(): void { this.previewErrorEl?.empty(); this.previewErrorEl?.hide(); }
   private renderImageList(): void {
@@ -645,8 +672,18 @@ export class EditorialWorkspaceView extends ItemView {
       ? (modal) => this.plugin.trackModal(modal)
       : undefined;
   }
+  private openTrackedModal(modal: Modal, onClose?: () => void): void {
+    const untrack = this.modalTracker()?.(modal);
+    const prevOnClose = typeof modal.onClose === "function" ? modal.onClose.bind(modal) : undefined;
+    modal.onClose = () => {
+      untrack?.();
+      onClose?.();
+      prevOnClose?.();
+    };
+    modal.open();
+  }
   private showImagePreview(image: ArticleImage): void {
-    openImagePreviewModal(this.app, image, (target) => void this.copyImage(target));
+    openImagePreviewModal(this.app, image, (target) => void this.copyImage(target), this.modalTracker());
   }
   async optimizeLocalImages(): Promise<void> {
     if (this.closed || this.busy || this.optimizeModalOpen || !this.articleFile) return;
@@ -665,6 +702,7 @@ export class EditorialWorkspaceView extends ItemView {
         this.plugin.settings.imageOptimization,
         this.plugin.drafts,
       );
+      if (this.closed || this.articleFile !== file) return;
       notice.hide();
       if (!plan.items.length) {
         if (plan.failedFiles.length) {
@@ -689,9 +727,9 @@ export class EditorialWorkspaceView extends ItemView {
         this.modalTracker(),
       ).open();
     } catch (error) {
-      notice.hide();
       new Notice(`图片分析失败：${this.errorText(error)}`);
     } finally {
+      notice.hide();
       this.busy = false;
       this.updateActions();
     }
@@ -1051,9 +1089,9 @@ export class EditorialWorkspaceView extends ItemView {
     const actions = modal.contentEl.createDiv({ cls: "ml-modal-actions" });
     this.button(actions, "取消", () => modal.close());
     this.button(actions, "恢复默认排版", () => {
-      if (this.articleFile?.path !== path) { modal.close(); return; }
+      if (this.closed || this.articleFile?.path !== path) { modal.close(); return; }
       this.undo = { ...this.draft }; this.draft = restoreDefaults(this.draft, this.plugin.settings); this.syncFields(); this.edited(); modal.close();
-    }, "mod-cta"); modal.open();
+    }, "mod-cta"); this.openTrackedModal(modal);
   }
   private showCover(): void {
     const file = this.draft.coverPath ? this.app.vault.getFileByPath(this.draft.coverPath) : null;
@@ -1076,7 +1114,7 @@ export class EditorialWorkspaceView extends ItemView {
     const modal = new Modal(this.app); modal.setTitle("本篇封面"); modal.modalEl.addClass("ml-cover-modal");
     modal.contentEl.createEl("img", { cls: "ml-cover-large", attr: { src: this.app.vault.getResourcePath(file), alt: "完整封面" } });
     modal.contentEl.createEl("p", { text: "封面已保存到本库附件，不随正文复制。" });
-    this.button(modal.contentEl, "保存封面", () => void this.downloadCover()); modal.open();
+    this.button(modal.contentEl, "保存封面", () => void this.downloadCover()); this.openTrackedModal(modal);
   }
   private async downloadCover(): Promise<void> {
     const file = this.draft.coverPath ? this.app.vault.getFileByPath(this.draft.coverPath) : null;
@@ -1138,7 +1176,7 @@ export class EditorialWorkspaceView extends ItemView {
     const fit = this.button(controls, "适应窗口", () => { oneToOne = false; updateZoom(); });
     const full = this.button(controls, "100%", () => { oneToOne = true; updateZoom(); });
     select.addEventListener("change", () => render(true));
-    modal.onClose = () => surface.destroy(); modal.open(); render(false);
+    this.openTrackedModal(modal, () => surface.destroy()); render(false);
     fit.setAttribute("aria-pressed", "true");
     full.setAttribute("aria-pressed", "false");
   }
@@ -1195,7 +1233,7 @@ export class EditorialWorkspaceView extends ItemView {
     }
   }
   async onClose(): Promise<void> {
-    this.closed = true; this.needsRefresh = false; this.refreshVersion++; this.savedVersion++; this.cancelPreflight(); this.cancelScheduledRender(); this.cancelSourceRefresh(); this.observer?.disconnect(); this.surface?.destroy(); this.article = null; this.contentEl.empty();
+    this.closed = true; this.needsRefresh = false; this.draftSaveFailed = false; this.refreshVersion++; this.savedVersion++; this.cancelPreflight(); this.cancelScheduledRender(); this.cancelSourceRefresh(); this.observer?.disconnect(); this.surface?.destroy(); this.article = null; this.contentEl.empty();
   }
 }
 

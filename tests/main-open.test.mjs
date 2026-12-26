@@ -32,7 +32,7 @@ const result = await build({
         addRibbonIcon(icon, title, callback) { this.ribbon.push({ icon, title, callback }); return {}; }
         addCommand(command) { this.commands.push(command); }
         registerView() {}
-        addSettingTab() {}
+        addSettingTab(tab) { this.settingTab = tab; }
         async loadData() { return null; }
       }
       export class PluginSettingTab {
@@ -451,7 +451,7 @@ test("onExternalSettingsChange reloads settings atomically, drops deleted drafts
   const leaf = h.opened("right");
   const syncCalls = [];
   leaf.view.handleExternalSettingsChange = (imageOptChanged) => { syncCalls.push(imageOptChanged); };
-  h.plugin.settingTab.containerEl.isConnected = true;
+  h.plugin.editorialSettingTab.containerEl.isConnected = true;
 
   const oldClient = h.plugin.getWechatClient("wx-old", "sec-1");
   assert.equal(h.plugin.getWechatClient("wx-old", "sec-1"), oldClient);
@@ -471,6 +471,8 @@ test("onExternalSettingsChange reloads settings atomically, drops deleted drafts
   h.plugin.loadData = async () => remoteData;
 
   await h.plugin.onExternalSettingsChange();
+  // Simulate Obsidian's unconditional host settingTab.update() right after onExternalSettingsChange().
+  h.plugin.settingTab?.update();
   assert.equal(h.plugin.settings.theme, "tutorial-blue");
   assert.equal(h.plugin.settings.imageOptimization, "compact");
   assert.equal(h.plugin.settings.wechatAppId, "wx-new");
@@ -481,7 +483,7 @@ test("onExternalSettingsChange reloads settings atomically, drops deleted drafts
   assert.equal(h.plugin.drafts["added.md"].title, "新文章");
   assert.notEqual(h.plugin.getWechatClient("wx-old", "sec-1"), oldClient);
   assert.deepEqual(syncCalls, [true]);
-  assert.equal(h.plugin.settingTab.updates, 1);
+  assert.equal(h.plugin.editorialSettingTab.updates, 1);
 
   // Subsequent persist must NOT resurrect externally deleted drafts
   await h.plugin.persist();
@@ -548,26 +550,30 @@ test("onExternalSettingsChange respects writeSeq race, unsaved SettingTab state,
   assert.equal(h.plugin.settings.imageOptimization, "wechat-hd");
   assert.deepEqual(syncCalls, []);
 
-  // 2. SettingTab with unsaved changes blocks external overwrite
-  h.plugin.settingTab.saved = false;
+  // 2. SettingTab with unsaved changes blocks external overwrite and suppresses host update()
+  h.plugin.editorialSettingTab.saved = false;
+  h.plugin.editorialSettingTab.updates = 0;
   let readsWhenUnsaved = 0;
   h.plugin.loadData = async () => { readsWhenUnsaved += 1; return { sidebarInitialized: true, theme: "tutorial-blue" }; };
   await h.plugin.onExternalSettingsChange();
+  h.plugin.settingTab?.update();
   assert.equal(readsWhenUnsaved, 0);
+  assert.equal(h.plugin.editorialSettingTab.updates, 0);
   assert.equal(h.plugin.settings.theme, "classic-green");
 
-  // 3. refreshIfOpen skips update() when focus is inside settingTab.containerEl
-  h.plugin.settingTab.saved = true;
+  // 3. refreshIfOpen skips update() when focus is inside settingTab.containerEl and suppresses host update()
+  h.plugin.editorialSettingTab.saved = true;
   const focusedEl = {};
-  h.plugin.settingTab.containerEl = {
+  h.plugin.editorialSettingTab.containerEl = {
     isConnected: true,
     ownerDocument: { activeElement: focusedEl },
     contains: (el) => el === focusedEl,
   };
-  h.plugin.settingTab.updates = 0;
+  h.plugin.editorialSettingTab.updates = 0;
   h.plugin.loadData = async () => ({ sidebarInitialized: true, theme: "tutorial-blue", imageOptimization: "wechat-hd" });
   await h.plugin.onExternalSettingsChange();
-  assert.equal(h.plugin.settingTab.updates, 0);
+  h.plugin.settingTab?.update();
+  assert.equal(h.plugin.editorialSettingTab.updates, 0);
   assert.equal(h.plugin.settings.theme, "tutorial-blue");
   assert.deepEqual(syncCalls, [false]);
 
@@ -575,4 +581,23 @@ test("onExternalSettingsChange respects writeSeq race, unsaved SettingTab state,
   await h.plugin.saveWechatSettings("wx-2", "gh_2");
   assert.equal(h.plugin.settings.wechatAppId, "wx-2");
   assert.deepEqual(syncCalls, [false, false]);
+});
+
+test("vault delete event preserves coverPath when the same path already exists (delayed FSEvents delete)", async () => {
+  const h = await host({
+    data: {
+      sidebarInitialized: true,
+      drafts: { "post.md": { title: "文章", coverPath: "assets/cover.png" } },
+    },
+  });
+  h.vault.getFileByPath = (path) => (path === "assets/cover.png" ? { path } : null);
+  h.vault.trigger("delete", { path: "assets/cover.png" });
+  assert.equal(h.plugin.drafts["post.md"].coverPath, "assets/cover.png");
+  assert.equal(h.calls.saves, 0);
+
+  h.vault.getFileByPath = () => null;
+  h.vault.trigger("delete", { path: "assets/cover.png" });
+  await settle();
+  assert.equal(h.plugin.drafts["post.md"].coverPath, null);
+  assert.equal(h.calls.saves, 1);
 });

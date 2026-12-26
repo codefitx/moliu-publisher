@@ -300,6 +300,37 @@ test("oversized draft HTML stops before uploading body images, while large data 
   assert.equal(okFake.calls.cover, 1);
 });
 
+test("already-optimized embedded Mermaid images are not double-optimized during prepareDraft", async () => {
+  const fake = client();
+  const base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  const dataUrl = `data:image/png;base64,${base64}`;
+  const validCover = Uint8Array.from(Buffer.from(base64, "base64"));
+  const origBitmap = globalThis.createImageBitmap;
+  let bitmapCalls = 0;
+  globalThis.createImageBitmap = async () => {
+    bitmapCalls += 1;
+    throw new Error("should not re-decode already-optimized embedded image");
+  };
+  try {
+    const prepared = await prepareDraft({
+      title: "标题",
+      author: "",
+      html: `<section><p><img src="${dataUrl}"></p></section>`,
+      plainText: "正文",
+      images: [{ number: 1, label: "Mermaid 图表", source: dataUrl, kind: "embedded", dataUrl, optimized: true }],
+      coverBytes: validCover.buffer,
+      coverMime: "image/png",
+      imageOptimization: "wechat-hd",
+      client: fake,
+    });
+    assert.equal(bitmapCalls, 0);
+    assert.equal(prepared.uploadedImages, 1);
+    assert.equal(prepared.transformedImages, 0);
+  } finally {
+    globalThis.createImageBitmap = origBitmap;
+  }
+});
+
 test("already-prepared local images under 1 MB are not double-compressed when uploading draft", async () => {
   const prevBitmap = globalThis.createImageBitmap;
   let decodeCalls = 0;

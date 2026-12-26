@@ -70,7 +70,11 @@ export class WechatAccountModal extends Modal {
       .setName("API 中转地址（可选）")
       .setDesc("固定出口 IP 的 HTTPS 反代地址，留空则直连 api.weixin.qq.com。适合动态 IP 或常切代理的环境。")
       .addText((text) => {
-        text.setPlaceholder("https://your-proxy.example.com/moliu-wx").setValue(this.apiBaseUrl).onChange((value) => { this.apiBaseUrl = value; });
+        text.setPlaceholder("https://your-proxy.example.com/moliu-wx").setValue(this.apiBaseUrl).onChange((value) => {
+          this.apiBaseUrl = value;
+          this.publicIp = "";
+          this.copyIpButton?.setDisabled(true);
+        });
       });
 
     const proxyTokenSaved = Boolean(this.plugin.getWechatProxyToken());
@@ -131,7 +135,7 @@ export class WechatAccountModal extends Modal {
 
     this.contentEl.createEl("p", {
       cls: "ml-wechat-help",
-      text: "检测到 IP 后，点「复制」并到「IP 设置」中加入白名单；换网络或 VPN 后可能需要重新检测。连接成功时，会按需向 ipify、4.ipw.cn 或 icanhazip 查询公网 IP，不向这些服务发送密钥或正文。这里只保存草稿，不会群发。",
+      text: "检测到 IP 后，点「复制」并到「IP 设置」中加入白名单；换网络或 VPN 后可能需要重新检测。直连模式下连接成功时，会按需向 ipify、4.ipw.cn 或 icanhazip 查询公网 IP，不向这些服务发送密钥或正文。这里只保存草稿，不会群发。",
     });
   }
 

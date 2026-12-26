@@ -21,7 +21,15 @@ const result = await build({
         async setState() {}
         registerEvent() {}
       }
-      export class Notice { constructor(message) { (globalThis.__moliuWorkspaceNotices ||= []).push(message); } }
+      export class Notice {
+        constructor(message) {
+          this.message = message;
+          this.hidden = false;
+          (globalThis.__moliuWorkspaceNotices ||= []).push(message);
+          (globalThis.__moliuWorkspaceNoticeObjects ||= []).push(this);
+        }
+        hide() { this.hidden = true; }
+      }
       export class Modal { open() { globalThis.__moliuModalOpens = (globalThis.__moliuModalOpens || 0) + 1; } close() {} }
       export class Setting {
         setName() { return this; } setDesc() { return this; } addText() { return this; }
@@ -557,6 +565,7 @@ test('deleting the active note clears preview without error, and deleting cover 
   v.draft.coverPath = cover.path;
   v.updateActions();
   assert.equal(v.generateButton.textContent, '重新生成封面');
+  v.app.vault.getFileByPath = () => null;
   v.handleDelete(cover.path);
   assert.equal(v.draft.coverPath, null);
   assert.equal(v.generateButton.textContent, '生成封面');
@@ -834,4 +843,75 @@ test('handleExternalSettingsChange syncs draft, re-renders or refreshes based on
   assert.equal(v.draft.title, '外部新值');
   assert.equal(v.undo, null);
   assert.equal(renderCount, 1);
+});
+
+test('optimizeLocalImages hides its notice on early exit and skips opening modal if article changes mid-analysis', async () => {
+  globalThis.__moliuWorkspaceNotices = [];
+  globalThis.__moliuWorkspaceNoticeObjects = [];
+  globalThis.__moliuModalOpens = 0;
+  const v = view();
+  v.setArticleFile(A);
+  let releaseRead;
+  v.readSource = () => new Promise((resolve) => { releaseRead = resolve; });
+  const task = v.optimizeLocalImages();
+  v.setArticleFile(B);
+  releaseRead('![img](a.png)');
+  await task;
+  assert.equal(globalThis.__moliuModalOpens, 0);
+  assert.equal(globalThis.__moliuWorkspaceNoticeObjects.length, 1);
+  assert.equal(globalThis.__moliuWorkspaceNoticeObjects[0].hidden, true);
+  assert.equal(v.optimizeModalOpen, false);
+});
+
+test('handleDelete preserves coverPath when vault still reports a file at the same path', () => {
+  const v = view();
+  v.setArticleFile(A);
+  v.draft.coverPath = cover.path;
+  v.app.vault.getFileByPath = (path) => (path === cover.path ? cover : null);
+  v.handleDelete(cover.path);
+  assert.equal(v.draft.coverPath, cover.path);
+
+  v.app.vault.getFileByPath = () => null;
+  v.handleDelete(cover.path);
+  assert.equal(v.draft.coverPath, null);
+});
+
+test('handleExternalSettingsChange defers while draft editor has focus or saveDraft failed, then flushes cleanly', async () => {
+  globalThis.__moliuPrepare = async (_app, _settings, { file, content }) => ({ ...prepared(file), markdown: content });
+  const p = plugin();
+  const v = view(p);
+  v.setArticleFile(A);
+  await v.refresh();
+
+  // 1. Defer while focused inside infoPanel
+  const focusedInput = {};
+  v.panelMode = 'info';
+  v.panel = { ownerDocument: { activeElement: focusedInput }, hide() {} };
+  v.infoPanel = { contains: (el) => el === focusedInput };
+  v.coverPanel = { contains: () => false };
+  v.draft.title = '正在输入';
+  p.drafts[A.path] = { ...p.getDraft(A.path), title: '外部同步标题', titleEdited: true };
+  v.handleExternalSettingsChange(false);
+  assert.equal(v.draft.title, '正在输入');
+
+  // Closing the panel leaves editor focus and flushes pending sync
+  v.closePanel(false);
+  assert.equal(v.draft.title, '外部同步标题');
+
+  // 2. Defer while draftSaveFailed is true and flush after a successful saveDraft()
+  v.draft.title = '本地未保存';
+  p.saveArticleDraft = async () => { throw new Error('disk full'); };
+  v.saveDraft();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(v.draftSaveFailed, true);
+
+  p.drafts[A.path] = { ...p.getDraft(A.path), title: '外部覆盖', titleEdited: true };
+  v.handleExternalSettingsChange(false);
+  assert.equal(v.draft.title, '本地未保存');
+
+  p.saveArticleDraft = async (path, draft) => { p.drafts[path] = { ...draft }; };
+  v.saveDraft();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(v.draftSaveFailed, false);
+  assert.equal(v.pendingExternalSync, null);
 });

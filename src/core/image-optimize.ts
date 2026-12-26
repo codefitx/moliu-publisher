@@ -105,14 +105,14 @@ export function readImageDimensions(bytes: Uint8Array, mime: string): { width: n
     }
     return null;
   }
-  if (type === "image/webp" && bytes.byteLength >= 30 && ascii(bytes, 0, 4) === "RIFF" && ascii(bytes, 8, 4) === "WEBP") {
+  if (type === "image/webp" && bytes.byteLength >= 25 && ascii(bytes, 0, 4) === "RIFF" && ascii(bytes, 8, 4) === "WEBP") {
     const chunk = ascii(bytes, 12, 4);
-    if (chunk === "VP8X") {
+    if (chunk === "VP8X" && bytes.byteLength >= 30) {
       const width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
       const height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
       return width > 0 && height > 0 ? { width, height } : null;
     }
-    if (chunk === "VP8 " && bytes[23] === 0x9d && bytes[24] === 0x01 && bytes[25] === 0x2a) {
+    if (chunk === "VP8 " && bytes.byteLength >= 30 && bytes[23] === 0x9d && bytes[24] === 0x01 && bytes[25] === 0x2a) {
       const width = view.getUint16(26, true) & 0x3fff;
       const height = view.getUint16(28, true) & 0x3fff;
       return width > 0 && height > 0 ? { width, height } : null;
@@ -334,13 +334,13 @@ export async function optimizeImage(bytes: Uint8Array, mime: string, options: Im
       return b.bytes.byteLength < a.bytes.byteLength ? b : a;
     };
 
-    const encodePngAt = async (w: number, h: number): Promise<Candidate | null> => {
+    const encodePngAt = async (w: number, h: number, maxColors = 256): Promise<Candidate | null> => {
       drawResized(bitmap, targetCanvas, context, w, h, false);
       let best: Candidate | null = null;
       const rgba = readPixels(context, w, h);
       if (rgba) {
         try {
-          const quantized = encodeQuantizedPng(rgba, w, h, 256);
+          const quantized = encodeQuantizedPng(rgba, w, h, maxColors);
           const candidate: Candidate = { bytes: quantized, mime: "image/png", width: w, height: h };
           best = pickSmaller(best, candidate);
           if (
@@ -375,19 +375,23 @@ export async function optimizeImage(bytes: Uint8Array, mime: string, options: Im
 
     if (preferPng) {
       best = await encodePngAt(targetW, targetH);
+      let fullResJpeg: Candidate | null = null;
       // Guard against misclassified opaque photo-PNGs (including when maxBytes is exceeded).
       if (best && !analysis?.hasAlpha && (best.bytes.byteLength > 900 * 1024 || !fitsLimit(best))) {
-        const jpegCandidate = await encodeJpegAt(targetW, targetH, [profile.jpegQuality]);
-        if (jpegCandidate && fitsLimit(jpegCandidate) && jpegCandidate.bytes.byteLength < best.bytes.byteLength * 0.55) {
-          best = jpegCandidate;
+        fullResJpeg = await encodeJpegAt(targetW, targetH, [profile.jpegQuality]);
+        if (fullResJpeg && fitsLimit(fullResJpeg) && fullResJpeg.bytes.byteLength < best.bytes.byteLength * 0.55) {
+          best = fullResJpeg;
         }
       }
       if (best && !fitsLimit(best)) {
         best = null;
-        for (const scale of [0.85, 0.7]) {
+        // Try smaller PNG scales (and 128 colors for alpha PNGs) before falling back to white-matted JPEG.
+        const pngScales = analysis?.hasAlpha ? [0.85, 0.7, 0.55, 0.4] : [0.85, 0.7];
+        for (const scale of pngScales) {
           const w = Math.max(1, Math.round(targetW * scale));
           const h = Math.max(1, Math.round(targetH * scale));
-          const candidate = await encodePngAt(w, h);
+          const maxColors = analysis?.hasAlpha && scale <= 0.55 ? 128 : 256;
+          const candidate = await encodePngAt(w, h, maxColors);
           if (candidate && fitsLimit(candidate)) {
             best = candidate;
             break;
@@ -395,13 +399,17 @@ export async function optimizeImage(bytes: Uint8Array, mime: string, options: Im
         }
       }
       if (!best) {
-        for (const scale of [1, 0.85, 0.7, 0.55, 0.4, 0.25, 0.15]) {
-          const w = Math.max(1, Math.round(targetW * scale));
-          const h = Math.max(1, Math.round(targetH * scale));
-          const candidate = await encodeJpegAt(w, h, [profile.jpegQuality, 0.68]);
-          if (candidate) {
-            best = candidate;
-            break;
+        if (fullResJpeg && fitsLimit(fullResJpeg)) {
+          best = fullResJpeg;
+        } else {
+          for (const scale of [1, 0.85, 0.7, 0.55, 0.4, 0.25, 0.15]) {
+            const w = Math.max(1, Math.round(targetW * scale));
+            const h = Math.max(1, Math.round(targetH * scale));
+            const candidate = await encodeJpegAt(w, h, [profile.jpegQuality, 0.68]);
+            if (candidate) {
+              best = candidate;
+              break;
+            }
           }
         }
       }

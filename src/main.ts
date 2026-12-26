@@ -21,7 +21,7 @@ export default class EditorialPublisherPlugin extends Plugin {
   private unloaded = false;
   private writeSeq = 0;
   private openModals = new Set<{ close(): void }>();
-  private settingTab: EditorialSettingTab | null = null;
+  private editorialSettingTab: EditorialSettingTab | null = null;
 
   trackModal(modal: { close(): void }): () => void {
     this.openModals.add(modal);
@@ -134,7 +134,7 @@ export default class EditorialPublisherPlugin extends Plugin {
     this.register(() => removeIcon(MOLIU_ICON));
     this.register(() => {
       this.unloaded = true;
-      this.settingTab = null;
+      this.editorialSettingTab = null;
       for (const modal of [...this.openModals]) modal.close();
       this.openModals.clear();
     });
@@ -212,8 +212,8 @@ export default class EditorialPublisherPlugin extends Plugin {
       name: "配置微信草稿箱",
       callback: () => new WechatAccountModal(this.app, this).open(),
     });
-    this.settingTab = new EditorialSettingTab(this.app, this);
-    this.addSettingTab(this.settingTab);
+    this.editorialSettingTab = new EditorialSettingTab(this.app, this);
+    this.addSettingTab(this.editorialSettingTab);
     this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
       let changed = false;
       if (this.drafts[oldPath]) {
@@ -237,10 +237,13 @@ export default class EditorialPublisherPlugin extends Plugin {
         delete this.drafts[file.path];
         changed = true;
       }
-      for (const draft of Object.values(this.drafts)) {
-        if (draft.coverPath === file.path) {
-          draft.coverPath = null;
-          changed = true;
+      // On macOS, a delayed delete event can arrive after a same-path trash+recreate.
+      if (!this.app.vault.getFileByPath?.(file.path)) {
+        for (const draft of Object.values(this.drafts)) {
+          if (draft.coverPath === file.path) {
+            draft.coverPath = null;
+            changed = true;
+          }
         }
       }
       for (const leaf of this.app.workspace.getLeavesOfType(WORKSPACE_VIEW_TYPE)) {
@@ -378,7 +381,11 @@ export default class EditorialPublisherPlugin extends Plugin {
 
   onExternalSettingsChange(): Promise<void> {
     return this.writes.write(async () => {
-      if (this.unloaded || this.settingTab?.hasUnsavedChanges()) return;
+      if (this.unloaded) return;
+      if (this.editorialSettingTab?.hasUnsavedChanges()) {
+        this.editorialSettingTab.markExternalUpdateHandled();
+        return;
+      }
       const seqBefore = this.writeSeq;
       const prevImageOpt = this.settings.imageOptimization;
       let applied = false;
@@ -389,7 +396,7 @@ export default class EditorialPublisherPlugin extends Plugin {
       }
       if (!applied || this.unloaded) return;
       this.clearWechatClient();
-      this.settingTab?.refreshIfOpen();
+      this.editorialSettingTab?.refreshIfOpen();
       this.notifySettingsChanged(this.settings.imageOptimization !== prevImageOpt);
     });
   }
@@ -398,21 +405,39 @@ export default class EditorialPublisherPlugin extends Plugin {
 class EditorialSettingTab extends PluginSettingTab {
   constructor(app: App, private publisher: EditorialPublisherPlugin) { super(app, publisher); }
   private saved = true;
+  private suppressHostUpdateUntil = 0;
   hasUnsavedChanges(): boolean { return !this.saved; }
+  markExternalUpdateHandled(): void {
+    this.suppressHostUpdateUntil = Date.now() + 200;
+  }
+  private forceUpdate(): void {
+    this.suppressHostUpdateUntil = 0;
+    super.update();
+  }
+  update(): void {
+    if (this.suppressHostUpdateUntil > 0 && Date.now() <= this.suppressHostUpdateUntil) {
+      this.suppressHostUpdateUntil = 0;
+      return;
+    }
+    this.suppressHostUpdateUntil = 0;
+    super.update();
+  }
   refreshIfOpen(): void {
+    // Suppress the unconditional settingTab.update() Obsidian runs right after onExternalSettingsChange().
+    this.markExternalUpdateHandled();
     if (!this.saved) return;
     const el = this.containerEl;
-    if (!el?.isConnected || typeof this.update !== "function") return;
+    if (!el?.isConnected || typeof super.update !== "function") return;
     const active = el.ownerDocument?.activeElement ?? null;
     if (active && typeof el.contains === "function" && el.contains(active)) return;
-    this.update();
+    super.update();
   }
   getControlValue(key: string): unknown { return this.publisher.settings[key as keyof PublisherSettings]; }
   async setControlValue(key: string, value: unknown): Promise<void> {
     this.publisher.settings = readSettings({ ...this.publisher.settings, [key]: value });
     try { await this.publisher.persist({ throwOnUnloaded: true }); this.saved = true; }
     catch (error) { this.saved = false; new Notice("设置未保存，请重试。"); throw error; }
-    finally { if (key === "footerEnabled" || !this.saved) { this.update(); } }
+    finally { if (key === "footerEnabled" || !this.saved) { this.forceUpdate(); } }
     if (key === "imageOptimization") {
       this.publisher.notifySettingsChanged(true);
     }
@@ -420,7 +445,7 @@ class EditorialSettingTab extends PluginSettingTab {
   getSettingDefinitions(): SettingDefinitionItem[] {
     return [
       { name: "墨流 · Moliu Publisher", desc: "默认值用于新建排版。已有文章不受影响。" },
-      { name: this.saved ? "设置自动保存" : "设置未保存", desc: this.saved ? "修改后立即保存到本库。" : "点击重试，当前修改仍保留。", action: () => { void this.publisher.persist({ throwOnUnloaded: true }).then(() => { this.saved = true; this.update(); }).catch(() => new Notice("设置仍未保存，请检查磁盘空间。")); } },
+      { name: this.saved ? "设置自动保存" : "设置未保存", desc: this.saved ? "修改后立即保存到本库。" : "点击重试，当前修改仍保留。", action: () => { void this.publisher.persist({ throwOnUnloaded: true }).then(() => { this.saved = true; this.forceUpdate(); }).catch(() => new Notice("设置仍未保存，请检查磁盘空间。")); } },
       { type: "group", heading: "文章默认值", items: [
         { name: "公众号名称", desc: "用于阅读模拟和封面；正文默认不添加。发布时以微信登录账号为准。", control: { type: "text", key: "accountName", defaultValue: "", placeholder: "留空不显示" } },
         { name: "默认作者", desc: "可单独复制到公众号作者栏，不自动写入正文。", control: { type: "text", key: "authorName", defaultValue: "", placeholder: "选填" } },
@@ -436,7 +461,7 @@ class EditorialSettingTab extends PluginSettingTab {
         { name: "默认页尾内容", visible: () => this.publisher.settings.footerEnabled, control: { type: "textarea", key: "footerText", defaultValue: "", placeholder: "填写自己的页尾文字" } },
       ] },
       { type: "group", heading: "微信草稿箱", items: [
-        { name: "账号与 AppSecret", desc: this.publisher.settings.wechatAppId ? `AppID ${this.publisher.settings.wechatAppId}${this.publisher.settings.wechatAccountId ? ` · ${this.publisher.settings.wechatAccountId}` : ""}${this.publisher.settings.wechatApiBaseUrl ? ` · 中转 ${wechatApiHostLabel(this.publisher.settings.wechatApiBaseUrl)}` : ""}` : "配置 AppID、公众号 ID 和 AppSecret；AppSecret 存入 Obsidian SecretStorage，不写入 data.json。", render: setting => { setting.addButton(button => button.setButtonText(this.publisher.settings.wechatAppId ? "修改配置" : "配置…").onClick(() => new WechatAccountModal(this.app, this.publisher, () => this.update()).open())); } },
+        { name: "账号与 AppSecret", desc: this.publisher.settings.wechatAppId ? `AppID ${this.publisher.settings.wechatAppId}${this.publisher.settings.wechatAccountId ? ` · ${this.publisher.settings.wechatAccountId}` : ""}${this.publisher.settings.wechatApiBaseUrl ? ` · 中转 ${wechatApiHostLabel(this.publisher.settings.wechatApiBaseUrl)}` : ""}` : "配置 AppID、公众号 ID 和 AppSecret；AppSecret 存入 Obsidian SecretStorage，不写入 data.json。", render: setting => { setting.addButton(button => button.setButtonText(this.publisher.settings.wechatAppId ? "修改配置" : "配置…").onClick(() => new WechatAccountModal(this.app, this.publisher, () => this.forceUpdate()).open())); } },
         { name: "IP 白名单", desc: "公众号后台 → 设置与开发 → 基本配置 → IP 白名单。首次测试若提示 40164，按提示把公网 IP 加入白名单后再试。" },
         { name: "只保存草稿", desc: "草稿箱接口只创建/更新草稿，不会群发。正文、图片和封面会发送到微信服务器；图片转存仍需后台保存重开确认。" },
       ] },
