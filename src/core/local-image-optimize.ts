@@ -15,6 +15,9 @@ export interface LocalImagePlanItem {
   oldPath: string;
   targetPath: string;
   isCover: boolean;
+  inBody?: boolean;
+  sharedNotePaths?: string[];
+  otherCoverNotePaths?: string[];
   originalMime: string;
   targetMime: string;
   originalBytes: number;
@@ -29,10 +32,17 @@ export interface LocalImagePlanItem {
   savedPercent: number;
 }
 
+export interface LocalImageFailedFile {
+  path: string;
+  name: string;
+  reason: string;
+}
+
 export interface LocalImagePlan {
   items: LocalImagePlanItem[];
   skippedOptimalCount: number;
   skippedUnsupportedCount: number;
+  failedFiles: LocalImageFailedFile[];
 }
 
 export interface LocalImageApplyResult {
@@ -84,20 +94,136 @@ function decodeLink(raw: string): string {
   try { return decodeURIComponent(clean); } catch { return clean; }
 }
 
+function stemOf(path: string): string {
+  const name = path.split("/").pop() ?? path;
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? name.slice(0, dot) : name;
+}
+
+function isEscaped(content: string, index: number): boolean {
+  let backslashes = 0;
+  for (let i = index - 1; i >= 0 && content[i] === "\\"; i -= 1) backslashes += 1;
+  return backslashes % 2 === 1;
+}
+
+export interface RewriteImageReferenceOptions {
+  resolveLink?: (link: string) => string | null;
+}
+
 /**
- * Rewrites Markdown image links and Obsidian wiki embeds pointing to `oldPath`
- * so they point to `newPath`, preserving relative prefixes, URL encoding, angle
- * brackets, captions, and untouched code blocks/frontmatter.
+ * Parses the balanced `[...]` alt-text portion of a Markdown image starting at `[`.
+ * Returns the index immediately after the closing `]`, or -1 if malformed.
  */
-export function rewriteImageReference(content: string, oldPath: string, newPath: string): string {
+function scanBalancedBrackets(content: string, start: number): number {
+  let depth = 0;
+  for (let i = start; i < content.length; i += 1) {
+    const ch = content[i];
+    if (ch === "\\") {
+      i += 1;
+      continue;
+    }
+    if (ch === "\n" && i + 1 < content.length && content[i + 1] === "\n") return -1;
+    if (ch === "[") depth += 1;
+    else if (ch === "]") {
+      depth -= 1;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Scans the destination inside `![alt](...)` starting right after `(`.
+ * Supports `<angle wrapped>` paths, balanced parentheses like `chart(1).png`,
+ * and optional quoted/parenthesized titles. Returns exact destination offsets
+ * so alt text is NEVER modified.
+ */
+function scanInlineDestination(content: string, openParen: number): { start: number; end: number; closeParen: number } | null {
+  let cursor = openParen + 1;
+  while (cursor < content.length && (content[cursor] === " " || content[cursor] === "\t")) cursor += 1;
+  if (cursor >= content.length) return null;
+
+  let destStart = cursor;
+  let destEnd = cursor;
+  if (content[cursor] === "<") {
+    destStart = cursor + 1;
+    let i = destStart;
+    while (i < content.length && content[i] !== ">" && content[i] !== "\n") {
+      if (content[i] === "\\") i += 1;
+      i += 1;
+    }
+    if (i >= content.length || content[i] !== ">") return null;
+    destEnd = i;
+    cursor = i + 1;
+  } else {
+    let parenDepth = 0;
+    let i = cursor;
+    while (i < content.length) {
+      const ch = content[i];
+      if (ch === "\\") {
+        i += 2;
+        continue;
+      }
+      if (ch === "\n" || ch === "\r" || ch === " " || ch === "\t") break;
+      if (ch === "(") {
+        parenDepth += 1;
+        i += 1;
+        continue;
+      }
+      if (ch === ")") {
+        if (parenDepth === 0) break;
+        parenDepth -= 1;
+        i += 1;
+        continue;
+      }
+      i += 1;
+    }
+    if (parenDepth !== 0) return null;
+    destEnd = i;
+    cursor = i;
+  }
+
+  if (destEnd <= destStart) return null;
+  while (cursor < content.length && (content[cursor] === " " || content[cursor] === "\t")) cursor += 1;
+  if (cursor < content.length && (content[cursor] === '"' || content[cursor] === "'" || content[cursor] === "(")) {
+    const closeChar = content[cursor] === "(" ? ")" : content[cursor];
+    cursor += 1;
+    while (cursor < content.length && content[cursor] !== closeChar) {
+      if (content[cursor] === "\\") cursor += 1;
+      cursor += 1;
+    }
+    if (cursor >= content.length) return null;
+    cursor += 1;
+    while (cursor < content.length && (content[cursor] === " " || content[cursor] === "\t")) cursor += 1;
+  }
+  if (cursor >= content.length || content[cursor] !== ")") return null;
+  return { start: destStart, end: destEnd, closeParen: cursor };
+}
+
+/**
+ * Rewrites Markdown inline images, reference definitions, and Obsidian wiki embeds
+ * pointing to `oldPath` so they point to `newPath`, preserving alt text, relative
+ * prefixes, URL encoding, balanced parentheses, captions, and untouched code/frontmatter.
+ */
+export function rewriteImageReference(
+  content: string,
+  oldPath: string,
+  newPath: string,
+  options: RewriteImageReferenceOptions = {},
+): string {
   if (oldPath === newPath) return content;
   const oldNorm = normalizeVaultPath(oldPath);
   const newNorm = normalizeVaultPath(newPath);
   const oldName = oldNorm.split("/").pop() ?? oldNorm;
   const newName = newNorm.split("/").pop() ?? newNorm;
+  const oldStem = stemOf(oldName);
+  const newStem = stemOf(newName);
+  const oldDir = oldNorm.includes("/") ? oldNorm.slice(0, oldNorm.lastIndexOf("/") + 1) : "";
+  const oldLastDir = oldDir.split("/").filter(Boolean).pop() ?? "";
   const ranges = findProtectedRanges(content);
 
-  const mapPath = (rawTarget: string): string | null => {
+  const mapPath = (rawTarget: string, isWiki: boolean): string | null => {
+    if (!rawTarget || /^(?:https?:|data:|blob:)/i.test(rawTarget)) return null;
     const hashIdx = rawTarget.search(/[?#]/);
     const basePart = hashIdx >= 0 ? rawTarget.slice(0, hashIdx) : rawTarget;
     const suffix = hashIdx >= 0 ? rawTarget.slice(hashIdx) : "";
@@ -105,26 +231,47 @@ export function rewriteImageReference(content: string, oldPath: string, newPath:
     const wasEncoded = decoded !== basePart;
 
     let replaced: string | null = null;
-    if (normalizeVaultPath(decoded) === oldNorm) {
-      replaced = newNorm;
-    } else if (decoded === oldName) {
-      replaced = newName;
-    } else if (decoded.endsWith(`/${oldName}`)) {
-      // Preserve relative path prefix (e.g. ./assets/old.png -> ./assets/new.jpg)
-      const oldDir = oldNorm.includes("/") ? oldNorm.slice(0, oldNorm.lastIndexOf("/") + 1) : "";
-      const oldLastDir = oldDir.split("/").filter(Boolean).pop() ?? "";
-      const rawPrefix = decoded.slice(0, decoded.length - oldName.length);
-      const cleanPrefix = rawPrefix.replace(/^(?:\.\/)+/, "");
-      if (
-        !oldDir ||
-        cleanPrefix.endsWith(oldDir) ||
-        (oldLastDir && cleanPrefix.endsWith(`${oldLastDir}/`)) ||
-        rawPrefix === "./" ||
-        rawPrefix.startsWith("../")
-      ) {
-        replaced = `${rawPrefix}${newName}`;
+    if (options.resolveLink) {
+      const resolved = options.resolveLink(decoded);
+      if (resolved !== null) {
+        if (normalizeVaultPath(resolved) !== oldNorm) return null;
+        if (normalizeVaultPath(decoded) === oldNorm) {
+          replaced = newNorm;
+        } else if (decoded === oldName) {
+          replaced = newName;
+        } else if (decoded.endsWith(`/${oldName}`)) {
+          const rawPrefix = decoded.slice(0, decoded.length - oldName.length);
+          replaced = `${rawPrefix}${newName}`;
+        } else if (isWiki && (decoded === oldStem || decoded.endsWith(`/${oldStem}`))) {
+          if (newStem === oldStem) return null;
+          const rawPrefix = decoded.slice(0, decoded.length - oldStem.length);
+          replaced = `${rawPrefix}${newName}`;
+        }
       }
     }
+
+    if (!replaced && !options.resolveLink) {
+      if (normalizeVaultPath(decoded) === oldNorm) {
+        replaced = newNorm;
+      } else if (decoded === oldName) {
+        replaced = newName;
+      } else if (decoded.endsWith(`/${oldName}`)) {
+        const rawPrefix = decoded.slice(0, decoded.length - oldName.length);
+        const cleanPrefix = rawPrefix.replace(/^(?:\.\/)+/, "");
+        if (
+          !oldDir ||
+          cleanPrefix.endsWith(oldDir) ||
+          (oldLastDir && cleanPrefix.endsWith(`${oldLastDir}/`)) ||
+          rawPrefix === "./" ||
+          /^(?:\.\.\/)+$/.test(rawPrefix)
+        ) {
+          replaced = `${rawPrefix}${newName}`;
+        }
+      } else if (isWiki && decoded === oldStem && newStem !== oldStem) {
+        replaced = newName;
+      }
+    }
+
     if (!replaced) return null;
     const finalBase = wasEncoded
       ? replaced.split("/").map((seg) => encodeURIComponent(seg)).join("/")
@@ -132,61 +279,113 @@ export function rewriteImageReference(content: string, oldPath: string, newPath:
     return `${finalBase}${suffix}`;
   };
 
-  let out = content;
-  // Process matches in reverse order so earlier offsets stay valid.
   const edits: { start: number; end: number; replacement: string }[] = [];
 
-  // Wiki embeds: ![[target]] or ![[target|caption]]
+  // 1. Wiki embeds: ![[target]] or ![[target|caption]]
   const wikiPattern = /!\[\[([^\]\n]+)\]\]/g;
   for (const match of content.matchAll(wikiPattern)) {
     const start = match.index;
-    if (start === undefined || isWithinRanges(start, ranges)) continue;
+    if (start === undefined || isEscaped(content, start) || isWithinRanges(start, ranges)) continue;
     const inner = match[1];
     const pipe = inner.indexOf("|");
-    const target = pipe >= 0 ? inner.slice(0, pipe) : inner;
-    const rest = pipe >= 0 ? inner.slice(pipe) : "";
-    const nextTarget = mapPath(target.trim());
+    const targetRaw = pipe >= 0 ? inner.slice(0, pipe) : inner;
+    const leadingWs = targetRaw.length - targetRaw.trimStart().length;
+    const trimmed = targetRaw.trim();
+    if (!trimmed) continue;
+    const nextTarget = mapPath(trimmed, true);
     if (nextTarget) {
-      edits.push({ start, end: start + match[0].length, replacement: `![[${nextTarget}${rest}]]` });
+      const targetStart = start + 3 + leadingWs;
+      edits.push({ start: targetStart, end: targetStart + trimmed.length, replacement: nextTarget });
     }
   }
 
-  // Standard Markdown images: ![alt](<dest>) or ![alt](dest "title")
-  const mdPattern = /!\[[^\]]*\]\(\s*(?:<([^>\n]+)>|([^)\s]+))(\s+["'][^"']*["'])?\s*\)/g;
-  for (const match of content.matchAll(mdPattern)) {
-    const start = match.index;
-    if (start === undefined || isWithinRanges(start, ranges)) continue;
-    const angled = match[1];
-    const bare = match[2];
-    const rawTarget = angled ?? bare;
-    if (!rawTarget || /^(?:https?:|data:|blob:)/i.test(rawTarget)) continue;
-    const nextTarget = mapPath(rawTarget);
-    if (!nextTarget) continue;
-    const full = match[0];
-    const targetStartInMatch = full.indexOf(rawTarget);
-    if (targetStartInMatch === -1) continue;
-    const replaced = full.slice(0, targetStartInMatch) + nextTarget + full.slice(targetStartInMatch + rawTarget.length);
-    edits.push({ start, end: start + full.length, replacement: replaced });
+  // 2. Standard inline Markdown images: ![alt](<dest>) or ![alt](dest(1).png "title")
+  for (let i = 0; i < content.length - 4; i += 1) {
+    if (content[i] !== "!" || content[i + 1] !== "[") continue;
+    if (isEscaped(content, i) || isWithinRanges(i, ranges)) continue;
+    if (content[i + 2] === "[") continue; // handled by wiki embed pass
+    const altEnd = scanBalancedBrackets(content, i + 1);
+    if (altEnd === -1 || content[altEnd] !== "(") continue;
+    const dest = scanInlineDestination(content, altEnd);
+    if (!dest) continue;
+    const rawTarget = content.slice(dest.start, dest.end);
+    const nextTarget = mapPath(rawTarget, false);
+    if (nextTarget) {
+      edits.push({ start: dest.start, end: dest.end, replacement: nextTarget });
+    }
+    i = dest.closeParen;
   }
 
-  edits.sort((a, b) => b.start - a.start);
+  // 3. Markdown reference link definitions: [id]: <dest> or [id]: dest "title"
+  let lineStart = 0;
+  while (lineStart < content.length) {
+    const nl = content.indexOf("\n", lineStart);
+    const lineEnd = nl >= 0 ? nl : content.length;
+    if (!isWithinRanges(lineStart, ranges)) {
+      const line = content.slice(lineStart, lineEnd);
+      const refMatch = /^ {0,3}\[[^\]\n]+\]:[ \t]*(?:<([^>\n]+)>|([^\s]+))/.exec(line);
+      if (refMatch) {
+        const isAngled = refMatch[1] !== undefined;
+        const rawTarget = refMatch[1] ?? refMatch[2];
+        const nextTarget = mapPath(rawTarget, false);
+        if (nextTarget) {
+          const colonIdx = line.indexOf("]:");
+          const afterColon = colonIdx + 2;
+          const relOffset = isAngled
+            ? line.indexOf("<", afterColon) + 1
+            : afterColon + (line.slice(afterColon).length - line.slice(afterColon).trimStart().length);
+          const editStart = lineStart + relOffset;
+          edits.push({ start: editStart, end: editStart + rawTarget.length, replacement: nextTarget });
+        }
+      }
+    }
+    lineStart = nl >= 0 ? nl + 1 : content.length;
+  }
+
+  // Apply non-overlapping edits from end to start so earlier offsets remain valid.
+  edits.sort((a, b) => b.start - a.start || b.end - a.end);
+  let out = content;
+  let lastAppliedStart = Infinity;
   for (const edit of edits) {
+    if (edit.end > lastAppliedStart) continue;
     out = out.slice(0, edit.start) + edit.replacement + out.slice(edit.end);
+    lastAppliedStart = edit.start;
   }
   return out;
 }
 
-function uniqueTargetPath(app: App, oldPath: string, targetExt: string): string {
+function hasValidExtensionlessWikiEmbed(content: string, oldPath: string, newPath: string): boolean {
+  const oldStem = stemOf(oldPath);
+  const newStem = stemOf(newPath);
+  if (oldStem !== newStem) return false;
+  const ranges = findProtectedRanges(content);
+  for (const match of content.matchAll(/!\[\[([^\]\n]+)\]\]/g)) {
+    const start = match.index;
+    if (start === undefined || isEscaped(content, start) || isWithinRanges(start, ranges)) continue;
+    const rawTarget = match[1].split("|")[0].trim().split(/[?#]/)[0];
+    const decoded = decodeLink(rawTarget);
+    if (decoded === oldStem || decoded.endsWith(`/${oldStem}`)) return true;
+  }
+  return false;
+}
+
+function uniqueTargetPath(app: App, oldPath: string, targetExt: string, reservedPaths?: Set<string>): string {
   const desired = normalizeVaultPath(replaceExtension(oldPath, targetExt));
-  if (desired === normalizeVaultPath(oldPath)) return desired;
-  if (!app.vault.getAbstractFileByPath(desired)) return desired;
+  const exists = (candidate: string): boolean => {
+    const inVault = typeof app.vault.getAbstractFileByPath === "function"
+      ? Boolean(app.vault.getAbstractFileByPath(candidate))
+      : Boolean(app.vault.getFileByPath?.(candidate));
+    return inVault || Boolean(reservedPaths?.has(candidate));
+  };
+  if (desired === normalizeVaultPath(oldPath) && !reservedPaths?.has(desired)) return desired;
+  if (!exists(desired)) return desired;
   const dot = desired.lastIndexOf(".");
   const stem = dot >= 0 ? desired.slice(0, dot) : desired;
   const ext = dot >= 0 ? desired.slice(dot) : "";
   for (let i = 1; i < 100; i += 1) {
     const suffix = i === 1 ? "-opt" : `-opt-${i}`;
     const candidate = `${stem}${suffix}${ext}`;
-    if (!app.vault.getAbstractFileByPath(candidate)) return candidate;
+    if (!exists(candidate)) return candidate;
   }
   return `${stem}-${Date.now()}${ext}`;
 }
@@ -201,17 +400,20 @@ export async function planLocalImageOptimization(
   noteContent: string,
   draft: Pick<ArticleDraft, "coverPath">,
   preset: ImageOptimizationPreset,
+  allDrafts?: Record<string, Pick<ArticleDraft, "coverPath">>,
 ): Promise<LocalImagePlan> {
   const effectivePreset: Exclude<ImageOptimizationPreset, "off"> = preset === "off" ? "wechat-hd" : preset;
   const profile = IMAGE_OPTIMIZATION_PROFILES[effectivePreset];
-  const targets = new Map<string, { file: TFile; isCover: boolean }>();
+  const targets = new Map<string, { file: TFile; isCover: boolean; inBody: boolean }>();
 
   for (const ref of imageReferences(noteContent)) {
     if (imageLocation(ref.source) !== "local") continue;
     const link = decodeLink(ref.source);
     const target = app.metadataCache.getFirstLinkpathDest(link, noteFile.path);
-    if (target instanceof TFile && !targets.has(target.path)) {
-      targets.set(target.path, { file: target, isCover: false });
+    if (target instanceof TFile) {
+      const existing = targets.get(target.path);
+      if (existing) existing.inBody = true;
+      else targets.set(target.path, { file: target, isCover: false, inBody: true });
     }
   }
 
@@ -220,75 +422,112 @@ export async function planLocalImageOptimization(
     if (cover instanceof TFile) {
       const existing = targets.get(cover.path);
       if (existing) existing.isCover = true;
-      else targets.set(cover.path, { file: cover, isCover: true });
+      else targets.set(cover.path, { file: cover, isCover: true, inBody: false });
     }
   }
 
   const items: LocalImagePlanItem[] = [];
+  const failedFiles: LocalImageFailedFile[] = [];
+  const reservedPaths = new Set<string>();
   let skippedOptimalCount = 0;
   let skippedUnsupportedCount = 0;
 
-  for (const { file, isCover } of targets.values()) {
+  const resolvedLinks = app.metadataCache?.resolvedLinks;
+
+  for (const { file, isCover, inBody } of targets.values()) {
     const kind = imageKind(file.path);
     const mime = imageMime(file.path);
     if (kind !== "raster" || !mime) {
       skippedUnsupportedCount += 1;
       continue;
     }
-    const rawBuffer = await app.vault.readBinary(file);
-    const rawBytes = new Uint8Array(rawBuffer);
-    if (mime === "image/gif" && isAnimatedGif(rawBytes)) {
-      skippedUnsupportedCount += 1;
-      continue;
+    try {
+      const rawBuffer = await app.vault.readBinary(file);
+      const rawBytes = new Uint8Array(rawBuffer);
+      if (mime === "image/gif" && isAnimatedGif(rawBytes)) {
+        skippedUnsupportedCount += 1;
+        continue;
+      }
+      const result = await optimizeImage(rawBytes, mime, {
+        preset: effectivePreset,
+        maxWidth: isCover ? Math.max(profile.maxWidth, 1800) : profile.maxWidth,
+        allowAnimatedGif: true,
+      });
+      const savedBytes = result.originalBytes - result.optimizedBytes;
+      const savedPercent = result.originalBytes > 0 ? Math.round((savedBytes / result.originalBytes) * 100) : 0;
+      if (!result.transformed || savedBytes < MIN_LOCAL_SAVED_BYTES || savedPercent < MIN_LOCAL_SAVED_PERCENT) {
+        skippedOptimalCount += 1;
+        continue;
+      }
+      const targetExt = extensionForMime(result.mime);
+      const oldExt = extensionForMime(mime);
+      const targetPath = targetExt === oldExt ? file.path : uniqueTargetPath(app, file.path, targetExt, reservedPaths);
+      reservedPaths.add(normalizeVaultPath(targetPath));
+
+      const sharedNotePaths: string[] = [];
+      if (resolvedLinks) {
+        for (const [sourcePath, links] of Object.entries(resolvedLinks)) {
+          if (sourcePath === noteFile.path) continue;
+          if (!links || !(links[file.path] > 0)) continue;
+          const note = app.vault.getFileByPath(sourcePath);
+          if (note instanceof TFile) sharedNotePaths.push(sourcePath);
+        }
+      }
+
+      const otherCoverNotePaths: string[] = [];
+      if (allDrafts) {
+        for (const [draftNotePath, entry] of Object.entries(allDrafts)) {
+          if (draftNotePath === noteFile.path) continue;
+          if (entry?.coverPath === file.path) otherCoverNotePaths.push(draftNotePath);
+        }
+      }
+
+      items.push({
+        file,
+        oldPath: file.path,
+        targetPath,
+        isCover,
+        inBody,
+        sharedNotePaths,
+        otherCoverNotePaths,
+        originalMime: mime,
+        targetMime: result.mime,
+        originalBytes: result.originalBytes,
+        optimizedBytes: result.optimizedBytes,
+        originalWidth: result.originalWidth,
+        originalHeight: result.originalHeight,
+        targetWidth: result.width,
+        targetHeight: result.height,
+        originalData: rawBytes,
+        optimizedData: result.bytes,
+        savedBytes,
+        savedPercent,
+      });
+    } catch (error) {
+      failedFiles.push({
+        path: file.path,
+        name: file.name,
+        reason: error instanceof Error ? error.message : String(error),
+      });
     }
-    const result = await optimizeImage(rawBytes, mime, {
-      preset: effectivePreset,
-      maxWidth: isCover ? Math.max(profile.maxWidth, 1800) : profile.maxWidth,
-      allowAnimatedGif: true,
-    });
-    const savedBytes = result.originalBytes - result.optimizedBytes;
-    const savedPercent = result.originalBytes > 0 ? Math.round((savedBytes / result.originalBytes) * 100) : 0;
-    if (!result.transformed || savedBytes < MIN_LOCAL_SAVED_BYTES || savedPercent < MIN_LOCAL_SAVED_PERCENT) {
-      skippedOptimalCount += 1;
-      continue;
-    }
-    const targetExt = extensionForMime(result.mime);
-    const oldExt = extensionForMime(mime);
-    const targetPath = targetExt === oldExt ? file.path : uniqueTargetPath(app, file.path, targetExt);
-    items.push({
-      file,
-      oldPath: file.path,
-      targetPath,
-      isCover,
-      originalMime: mime,
-      targetMime: result.mime,
-      originalBytes: result.originalBytes,
-      optimizedBytes: result.optimizedBytes,
-      originalWidth: result.originalWidth,
-      originalHeight: result.originalHeight,
-      targetWidth: result.width,
-      targetHeight: result.height,
-      originalData: rawBytes,
-      optimizedData: result.bytes,
-      savedBytes,
-      savedPercent,
-    });
   }
 
-  return { items, skippedOptimalCount, skippedUnsupportedCount };
+  return { items, skippedOptimalCount, skippedUnsupportedCount, failedFiles };
 }
 
 export interface LocalImageApplyOptions {
   moveOriginalToTrash: boolean;
-  onCoverPathChange?: (oldPath: string, newPath: string) => Promise<void>;
+  onCoverPathChange?: (oldPath: string, newPath: string, affectedNotePaths?: string[]) => Promise<void>;
   onProgress?: (current: number, total: number, fileName: string) => void;
 }
 
 /**
  * Applies selected optimizations safely:
- * - Same-extension replacements keep original bytes in memory and restore on write failure.
- * - Extension-changing replacements create the new file FIRST, update note & cover references,
- *   and only then move the original file to trash (or delete if requested).
+ * - Same-extension replacements keep original bytes in memory, restore on write failure,
+ *   and re-bind cover paths for the active article and any other article sharing the cover.
+ * - Extension-changing replacements create the new file FIRST, update active and shared
+ *   note references (aborting and rolling back if any reference update fails or misses),
+ *   update cover paths, and only then move the original file to trash.
  */
 export async function applyLocalImageOptimization(
   app: App,
@@ -307,6 +546,7 @@ export async function applyLocalImageOptimization(
     options.onProgress?.(i + 1, items.length, item.file.name);
     const newBuf = new Uint8Array(item.optimizedData).buffer;
     const origBuf = new Uint8Array(item.originalData).buffer;
+    const hasCoverRef = item.isCover || (item.otherCoverNotePaths?.length ?? 0) > 0;
     try {
       if (item.targetPath === item.oldPath) {
         if (options.moveOriginalToTrash) {
@@ -318,21 +558,56 @@ export async function applyLocalImageOptimization(
             throw createError;
           }
           // Trashing fires Obsidian's vault delete event, which clears draft.coverPath;
-          // re-bind the recreated cover path so the article keeps its cover.
-          if (item.isCover && options.onCoverPathChange) {
-            await options.onCoverPathChange(item.oldPath, item.oldPath);
+          // re-bind the recreated cover path for the active and any other article sharing it.
+          if (hasCoverRef && options.onCoverPathChange) {
+            await options.onCoverPathChange(item.oldPath, item.oldPath, item.otherCoverNotePaths);
           }
         } else {
           await app.vault.modifyBinary(item.file, newBuf);
         }
       } else {
         await app.vault.createBinary(item.targetPath, newBuf);
+        const rewrittenBackups: { file: TFile; original: string }[] = [];
         try {
-          await app.vault.process(noteFile, (text) => rewriteImageReference(text, item.oldPath, item.targetPath));
-          if (item.isCover && options.onCoverPathChange) {
-            await options.onCoverPathChange(item.oldPath, item.targetPath);
+          const targetNotes: TFile[] = [];
+          if (item.inBody !== false) targetNotes.push(noteFile);
+          for (const sharedPath of item.sharedNotePaths ?? []) {
+            if (sharedPath === noteFile.path) continue;
+            const sharedFile = app.vault.getFileByPath(sharedPath);
+            if (sharedFile instanceof TFile) targetNotes.push(sharedFile);
+          }
+
+          for (const targetNote of targetNotes) {
+            const resolveLink = typeof app.metadataCache?.getFirstLinkpathDest === "function"
+              ? (link: string) => app.metadataCache.getFirstLinkpathDest(link, targetNote.path)?.path ?? null
+              : undefined;
+            let originalText = "";
+            let nextText = "";
+            await app.vault.process(targetNote, (text) => {
+              originalText = text;
+              nextText = rewriteImageReference(text, item.oldPath, item.targetPath, { resolveLink });
+              return nextText;
+            });
+            if (nextText === originalText) {
+              if (!hasValidExtensionlessWikiEmbed(originalText, item.oldPath, item.targetPath)) {
+                throw new Error(`未能安全更新 ${targetNote.name} 中的引用链接，已保留原图`);
+              }
+            } else {
+              rewrittenBackups.push({ file: targetNote, original: originalText });
+            }
+          }
+
+          if (hasCoverRef && options.onCoverPathChange) {
+            await options.onCoverPathChange(item.oldPath, item.targetPath, item.otherCoverNotePaths);
           }
         } catch (linkError) {
+          for (const backup of rewrittenBackups) {
+            if (typeof app.vault.modify === "function") {
+              await app.vault.modify(backup.file, backup.original).catch(() => undefined);
+            } else {
+              await app.vault.process(backup.file, () => backup.original).catch(() => undefined);
+            }
+          }
           const created = app.vault.getFileByPath(item.targetPath);
           if (created instanceof TFile) await app.fileManager.trashFile(created).catch(() => undefined);
           throw linkError;

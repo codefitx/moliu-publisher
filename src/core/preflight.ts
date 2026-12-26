@@ -78,7 +78,7 @@ export function preflightHash(input: PreflightInput): string {
     input.coverReady ? "ready" : "",
     input.markdown,
     input.html,
-    input.images.map((image) => `${image.number}:${image.kind}:${image.issue ?? ""}`).join("|"),
+    input.images.map((image) => `${image.number}:${image.kind}:${image.issue ?? ""}:${image.optimizedBytes ?? image.originalBytes ?? ""}:${image.width ?? ""}`).join("|"),
   ].join("\u0000"));
 }
 
@@ -416,15 +416,21 @@ function checkImages(images: ArticleImage[], issues: PreflightIssue[]): void {
   }
   const localImages = images.filter((image) => (image.kind === "local" || image.kind === "embedded") && !image.issue);
   const local = localImages.length;
+  const uniqueLocalMap = new Map<string, ArticleImage>();
+  for (const image of localImages) {
+    const key = image.source || image.dataUrl || String(image.number);
+    if (!uniqueLocalMap.has(key)) uniqueLocalMap.set(key, image);
+  }
+  const uniqueLocalImages = [...uniqueLocalMap.values()];
   if (local) {
-    const optimized = localImages.filter((image) => image.optimized && image.originalBytes && image.optimizedBytes !== undefined && image.optimizedBytes < image.originalBytes);
+    const optimized = uniqueLocalImages.filter((image) => image.optimized && image.originalBytes && image.optimizedBytes !== undefined && image.optimizedBytes < image.originalBytes);
     const savedBefore = optimized.reduce((sum, image) => sum + (image.originalBytes ?? 0), 0);
     const savedAfter = optimized.reduce((sum, image) => sum + (image.optimizedBytes ?? 0), 0);
     const savedPct = savedBefore > 0 ? Math.round(((savedBefore - savedAfter) / savedBefore) * 100) : 0;
     const optNote = optimized.length ? `其中 ${optimized.length} 张导出已自动优化（节省 ${savedPct}%）。` : "";
     push(issues, { id: "images:local", group: "images", severity: "info", title: `${local} 张本地图片已内嵌`, detail: `${optNote}复制成功不等于微信已保存图片；粘贴后请在后台确认，缺图时用补图材料。`, action: "images" });
   }
-  const oversize = localImages.filter((image) => (image.optimizedBytes ?? image.originalBytes ?? 0) >= 1024 * 1024);
+  const oversize = uniqueLocalImages.filter((image) => (image.optimizedBytes ?? image.originalBytes ?? 0) >= 1024 * 1024);
   if (oversize.length) {
     push(issues, {
       id: "images:oversize",
@@ -435,7 +441,7 @@ function checkImages(images: ArticleImage[], issues: PreflightIssue[]): void {
       action: "images",
     });
   }
-  const ultrawide = localImages.filter((image) => (image.width ?? image.originalWidth ?? 0) > 2000);
+  const ultrawide = uniqueLocalImages.filter((image) => (image.width ?? image.originalWidth ?? 0) > 2000);
   if (ultrawide.length) {
     push(issues, {
       id: "images:ultrawide",

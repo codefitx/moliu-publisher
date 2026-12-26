@@ -5,6 +5,7 @@ export interface OptimizationProfile {
   maxWidth: number;
   maxHeight: number;
   skipBelowBytes: number;
+  pngSkipBelowBytes: number;
   jpegQuality: number;
 }
 
@@ -34,15 +35,33 @@ export const IMAGE_OPTIMIZATION_PROFILES: Record<Exclude<ImageOptimizationPreset
     maxWidth: 1440,
     maxHeight: 4096,
     skipBelowBytes: 750 * 1024,
+    pngSkipBelowBytes: 200 * 1024,
     jpegQuality: 0.84,
   },
   compact: {
     maxWidth: 1080,
     maxHeight: 4096,
     skipBelowBytes: 350 * 1024,
+    pngSkipBelowBytes: 120 * 1024,
     jpegQuality: 0.80,
   },
 };
+
+/** Returns true when `bytes` is an indexed PNG-8 (IHDR color type 3). */
+export function isIndexedPng(bytes: Uint8Array): boolean {
+  return (
+    bytes.byteLength >= 26 &&
+    bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+    bytes[12] === 0x49 && bytes[13] === 0x48 && bytes[14] === 0x44 && bytes[15] === 0x52 &&
+    bytes[25] === 3
+  );
+}
+
+function skipThresholdFor(profile: OptimizationProfile, sourceMime: string, bytes: Uint8Array): number {
+  return sourceMime === "image/png" && !isIndexedPng(bytes)
+    ? profile.pngSkipBelowBytes
+    : profile.skipBelowBytes;
+}
 
 export function normalizeImageMime(mime: string): string {
   const lower = mime.toLowerCase().trim();
@@ -215,12 +234,16 @@ export async function optimizeImage(bytes: Uint8Array, mime: string, options: Im
     const profile = IMAGE_OPTIMIZATION_PROFILES[preset];
     const effectiveMaxWidth = options.maxWidth ?? profile.maxWidth;
     const withinDims = Boolean(headerDims && headerDims.width <= effectiveMaxWidth && headerDims.height <= profile.maxHeight);
-    if (isWechatFormat && withinDims && bytes.byteLength < profile.skipBelowBytes && !exceedsLimit) {
+    if (isWechatFormat && withinDims && bytes.byteLength < skipThresholdFor(profile, sourceMime, bytes) && !exceedsLimit) {
       return unchanged("optimal");
     }
   }
 
-  const limitLabel = maxBytes !== undefined ? `${Math.round(maxBytes / (1024 * 1024))} MB` : "目标上限";
+  const limitLabel = maxBytes === undefined
+    ? "目标上限"
+    : maxBytes >= 1024 * 1024
+      ? `${Math.round(maxBytes / (1024 * 1024))} MB`
+      : `${Math.round(maxBytes / 1024)} KB`;
   if (typeof createImageBitmap !== "function") {
     if ((forceWechat && !isWechatFormat) || exceedsLimit) {
       throw new Error(`当前环境无法转换图片，请把图片另存为小于 ${limitLabel} 的 PNG 或 JPEG。`);
@@ -235,6 +258,7 @@ export async function optimizeImage(bytes: Uint8Array, mime: string, options: Im
     throw new Error(`图片无法解码：${error instanceof Error ? error.message : String(error)}`);
   }
 
+  let canvas: HTMLCanvasElement | null = null;
   try {
     if (!bitmap.width || !bitmap.height) throw new Error("图片尺寸无效。");
     const profile = preset === "off" ? null : IMAGE_OPTIMIZATION_PROFILES[preset];
@@ -246,14 +270,15 @@ export async function optimizeImage(bytes: Uint8Array, mime: string, options: Im
       isWechatFormat &&
       bitmap.width <= effectiveMaxWidth &&
       bitmap.height <= effectiveMaxHeight &&
-      bytes.byteLength < profile.skipBelowBytes &&
+      bytes.byteLength < skipThresholdFor(profile, sourceMime, bytes) &&
       !exceedsLimit
     ) {
       return unchanged("optimal", bitmap.width, bitmap.height);
     }
 
-    const canvas = createEl("canvas");
-    const context = canvas.getContext("2d");
+    canvas = createEl("canvas");
+    const targetCanvas = canvas;
+    const context = targetCanvas.getContext("2d");
     if (!context) throw new Error("当前环境无法处理图片。");
 
     const baseScale = Math.min(1, effectiveMaxWidth / bitmap.width, effectiveMaxHeight / bitmap.height);
@@ -269,10 +294,10 @@ export async function optimizeImage(bytes: Uint8Array, mime: string, options: Im
         for (const scale of scales) {
           const w = Math.max(1, Math.round(bitmap.width * legacyScale * scale));
           const h = Math.max(1, Math.round(bitmap.height * legacyScale * scale));
-          drawResized(bitmap, canvas, context, w, h, format === "image/jpeg");
+          drawResized(bitmap, targetCanvas, context, w, h, format === "image/jpeg");
           const qualities = format === "image/jpeg" ? [0.82, 0.68] : [undefined];
           for (const quality of qualities) {
-            const blob = await canvasBlob(canvas, format, quality);
+            const blob = await canvasBlob(targetCanvas, format, quality);
             if (!blob || !blob.size) continue;
             if (maxBytes === undefined || blob.size < maxBytes) {
               const out = new Uint8Array(await blob.arrayBuffer());
@@ -295,12 +320,12 @@ export async function optimizeImage(bytes: Uint8Array, mime: string, options: Im
     }
 
     // Content-aware path ("wechat-hd" / "compact").
-    drawResized(bitmap, canvas, context, targetW, targetH, false);
+    drawResized(bitmap, targetCanvas, context, targetW, targetH, false);
     const pixels = readPixels(context, targetW, targetH);
     const analysis = pixels ? analyzeImagePixels(pixels, targetW, targetH) : null;
     const preferPng = sourceMime === "image/jpeg"
       ? false
-      : Boolean(analysis ? (analysis.hasAlpha || (sourceMime === "image/png" && analysis.isGraphic)) : sourceMime !== "image/jpeg");
+      : Boolean(analysis ? (analysis.hasAlpha || analysis.isGraphic) : true);
 
     const fitsLimit = (candidate: Candidate): boolean => maxBytes === undefined || candidate.bytes.byteLength < maxBytes;
     const pickSmaller = (a: Candidate | null, b: Candidate | null): Candidate | null => {
@@ -310,18 +335,25 @@ export async function optimizeImage(bytes: Uint8Array, mime: string, options: Im
     };
 
     const encodePngAt = async (w: number, h: number): Promise<Candidate | null> => {
-      drawResized(bitmap, canvas, context, w, h, false);
+      drawResized(bitmap, targetCanvas, context, w, h, false);
       let best: Candidate | null = null;
       const rgba = readPixels(context, w, h);
       if (rgba) {
         try {
           const quantized = encodeQuantizedPng(rgba, w, h, 256);
-          best = pickSmaller(best, { bytes: quantized, mime: "image/png", width: w, height: h });
+          const candidate: Candidate = { bytes: quantized, mime: "image/png", width: w, height: h };
+          best = pickSmaller(best, candidate);
+          if (
+            fitsLimit(candidate) &&
+            (analysis?.exactColors != null || quantized.byteLength <= Math.min(bytes.byteLength * 0.65, 256 * 1024))
+          ) {
+            return candidate;
+          }
         } catch {
           // Fall back to canvas PNG encoding below.
         }
       }
-      const pngBlob = await canvasBlob(canvas, "image/png");
+      const pngBlob = await canvasBlob(targetCanvas, "image/png");
       if (pngBlob && pngBlob.size > 0) {
         best = pickSmaller(best, { bytes: new Uint8Array(await pngBlob.arrayBuffer()), mime: "image/png", width: w, height: h });
       }
@@ -329,9 +361,9 @@ export async function optimizeImage(bytes: Uint8Array, mime: string, options: Im
     };
 
     const encodeJpegAt = async (w: number, h: number, qualities: number[]): Promise<Candidate | null> => {
-      drawResized(bitmap, canvas, context, w, h, true);
+      drawResized(bitmap, targetCanvas, context, w, h, true);
       for (const quality of qualities) {
-        const blob = await canvasBlob(canvas, "image/jpeg", quality);
+        const blob = await canvasBlob(targetCanvas, "image/jpeg", quality);
         if (!blob || !blob.size) continue;
         const candidate: Candidate = { bytes: new Uint8Array(await blob.arrayBuffer()), mime: "image/jpeg", width: w, height: h };
         if (fitsLimit(candidate)) return candidate;
@@ -343,10 +375,10 @@ export async function optimizeImage(bytes: Uint8Array, mime: string, options: Im
 
     if (preferPng) {
       best = await encodePngAt(targetW, targetH);
-      // Guard against misclassified opaque photo-PNGs even when no hard byte limit is set.
-      if (best && !analysis?.hasAlpha && best.bytes.byteLength > 900 * 1024 && !exceedsLimit) {
+      // Guard against misclassified opaque photo-PNGs (including when maxBytes is exceeded).
+      if (best && !analysis?.hasAlpha && (best.bytes.byteLength > 900 * 1024 || !fitsLimit(best))) {
         const jpegCandidate = await encodeJpegAt(targetW, targetH, [profile.jpegQuality]);
-        if (jpegCandidate && jpegCandidate.bytes.byteLength < best.bytes.byteLength * 0.55) {
+        if (jpegCandidate && fitsLimit(jpegCandidate) && jpegCandidate.bytes.byteLength < best.bytes.byteLength * 0.55) {
           best = jpegCandidate;
         }
       }
@@ -407,6 +439,10 @@ export async function optimizeImage(bytes: Uint8Array, mime: string, options: Im
       optimizedBytes: best.bytes.byteLength,
     };
   } finally {
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
     bitmap.close();
   }
 }

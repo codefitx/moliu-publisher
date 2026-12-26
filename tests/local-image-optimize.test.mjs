@@ -345,3 +345,190 @@ test("applyLocalImageOptimization cross-extension creates target first, rewrites
   assert.equal(store.has(newPath), false);
   assert.deepEqual(events, [`create:${newPath}`, `trash:${newPath}`]);
 });
+
+test("rewriteImageReference preserves alt text, supports balanced parens, reference defs, extensionless wiki renames, and resolveLink scoping", () => {
+  const src = [
+    "![photo.png](photo.png)",
+    "![assets/photo.png](assets/photo.png)",
+    "![图表](assets/chart(1).png)",
+    "![别处同名](../other/photo.png)",
+    "![引用图][fig1]",
+    "![[photo]]",
+    "",
+    "[fig1]: assets/photo.png",
+  ].join("\n");
+
+  const resolved = rewriteImageReference(
+    src,
+    "posts/assets/photo.png",
+    "posts/assets/photo-opt.jpg",
+    {
+      resolveLink: (link) => {
+        if (link === "../other/photo.png") return "other/photo.png";
+        if (link === "photo.png" || link === "assets/photo.png" || link === "photo") return "posts/assets/photo.png";
+        return null;
+      },
+    },
+  );
+  assert.ok(resolved.includes("![photo.png](photo-opt.jpg)"));
+  assert.ok(resolved.includes("![assets/photo.png](assets/photo-opt.jpg)"));
+  assert.ok(resolved.includes("![别处同名](../other/photo.png)"));
+  assert.ok(resolved.includes("[fig1]: assets/photo-opt.jpg"));
+  assert.ok(resolved.includes("![[photo-opt.jpg]]"));
+
+  const withParen = rewriteImageReference(resolved, "posts/assets/chart(1).png", "posts/assets/chart(1).jpg");
+  assert.ok(withParen.includes("![图表](assets/chart(1).jpg)"));
+});
+
+test("planLocalImageOptimization avoids intra-batch collisions, collects shared notes/covers, and survives corrupt images", async () => {
+  stubCanvasForSize(60 * 1024);
+  const note = new TFile("posts/demo.md");
+  const otherNote = new TFile("posts/other.md");
+  const pngA = new TFile("posts/assets/dup.png");
+  const webpA = new TFile("posts/assets/dup.webp");
+  const corrupt = new TFile("posts/assets/corrupt.png");
+
+  const files = new Map([
+    [note.path, note],
+    [otherNote.path, otherNote],
+    [pngA.path, pngA],
+    [webpA.path, webpA],
+    [corrupt.path, corrupt],
+  ]);
+
+  const bytesMap = new Map([
+    [pngA.path, makePngHeader(2400, 1200, 1200 * 1024)],
+    [webpA.path, (() => {
+      const b = new Uint8Array(1200 * 1024);
+      b.set([0x52, 0x49, 0x46, 0x46], 0);
+      b.set([0x57, 0x45, 0x42, 0x50], 8);
+      return b;
+    })()],
+  ]);
+
+  const prevBitmap = globalThis.createImageBitmap;
+  globalThis.createImageBitmap = async (blob) => {
+    const arr = new Uint8Array(await blob.arrayBuffer());
+    if (arr.byteLength === 4) throw new Error("decode boom");
+    return { width: 2400, height: 1200, close() {} };
+  };
+
+  const app = {
+    vault: {
+      readBinary: async (f) => (f === corrupt ? new Uint8Array([1, 2, 3, 4]).buffer : bytesMap.get(f.path).buffer),
+      getFileByPath: (p) => files.get(p) ?? null,
+      getAbstractFileByPath: (p) => files.get(p) ?? null,
+    },
+    metadataCache: {
+      getFirstLinkpathDest: (link) => {
+        if (link === "assets/dup.png") return pngA;
+        if (link === "assets/dup.webp") return webpA;
+        if (link === "assets/corrupt.png") return corrupt;
+        return null;
+      },
+      resolvedLinks: {
+        [note.path]: { [pngA.path]: 1 },
+        [otherNote.path]: { [pngA.path]: 1 },
+      },
+    },
+  };
+
+  try {
+    const content = "![](assets/dup.png)\n![](assets/dup.webp)\n![](assets/corrupt.png)\n";
+    const plan = await planLocalImageOptimization(
+      app,
+      note,
+      content,
+      { coverPath: null },
+      "wechat-hd",
+      { [otherNote.path]: { coverPath: pngA.path } },
+    );
+    assert.equal(plan.failedFiles.length, 1);
+    assert.equal(plan.failedFiles[0].name, "corrupt.png");
+    assert.equal(plan.items.length, 2);
+    const pngItem = plan.items.find((i) => i.oldPath === pngA.path);
+    const webpItem = plan.items.find((i) => i.oldPath === webpA.path);
+    assert.notEqual(pngItem.targetPath, webpItem.targetPath); // collision avoided
+    assert.deepEqual(pngItem.sharedNotePaths, [otherNote.path]);
+    assert.deepEqual(pngItem.otherCoverNotePaths, [otherNote.path]);
+  } finally {
+    globalThis.createImageBitmap = prevBitmap;
+  }
+});
+
+test("applyLocalImageOptimization rewrites shared notes, aborts if no reference matched, and rolls back rewritten notes on error", async () => {
+  const note = new TFile("posts/a.md");
+  const shared = new TFile("posts/b.md");
+  const oldImg = new TFile("posts/assets/shared.png");
+  const newPath = "posts/assets/shared.jpg";
+  const texts = new Map([
+    [note.path, "![图](assets/shared.png)"],
+    [shared.path, "![另一处](assets/shared.png)"],
+  ]);
+  const store = new Map([[oldImg.path, new Uint8Array([1, 2])]]);
+  const coverCalls = [];
+
+  const app = {
+    fileManager: {
+      trashFile: async (f) => { store.delete(f.path); },
+    },
+    vault: {
+      createBinary: async (p, buf) => { store.set(p, new Uint8Array(buf)); },
+      getFileByPath: (p) => (p === note.path ? note : p === shared.path ? shared : store.has(p) ? new TFile(p) : null),
+      modify: async (f, text) => { texts.set(f.path, text); },
+      process: async (f, fn) => { texts.set(f.path, fn(texts.get(f.path))); },
+    },
+    metadataCache: {
+      getFirstLinkpathDest: (link) => (link === "assets/shared.png" ? oldImg : null),
+    },
+  };
+
+  const item = {
+    file: oldImg,
+    oldPath: oldImg.path,
+    targetPath: newPath,
+    isCover: false,
+    inBody: true,
+    sharedNotePaths: [shared.path],
+    otherCoverNotePaths: [shared.path],
+    originalMime: "image/png",
+    targetMime: "image/jpeg",
+    originalBytes: 200,
+    optimizedBytes: 50,
+    originalData: new Uint8Array([1, 2]),
+    optimizedData: new Uint8Array([3, 4]),
+    savedBytes: 150,
+    savedPercent: 75,
+  };
+
+  // Case 1: cover callback throws -> rollback both rewritten notes & trash new file, keep original
+  const rolledBack = await applyLocalImageOptimization(app, note, [item], {
+    moveOriginalToTrash: true,
+    onCoverPathChange: async () => { throw new Error("cover save failed"); },
+  });
+  assert.equal(rolledBack.failed, 1);
+  assert.equal(texts.get(note.path), "![图](assets/shared.png)");
+  assert.equal(texts.get(shared.path), "![另一处](assets/shared.png)");
+  assert.equal(store.has(oldImg.path), true);
+  assert.equal(store.has(newPath), false);
+
+  // Case 2: unrewritten reference aborts and never deletes original
+  texts.set(note.path, "正文里没有引用图片");
+  const aborted = await applyLocalImageOptimization(app, note, [item], { moveOriginalToTrash: true });
+  assert.equal(aborted.failed, 1);
+  assert.equal(store.has(oldImg.path), true);
+  assert.equal(store.has(newPath), false);
+
+  // Case 3: happy path updates both notes, notifies shared cover path, and trashes original
+  texts.set(note.path, "![图](assets/shared.png)");
+  const ok = await applyLocalImageOptimization(app, note, [item], {
+    moveOriginalToTrash: true,
+    onCoverPathChange: async (o, n, others) => { coverCalls.push([o, n, others]); },
+  });
+  assert.equal(ok.applied, 1);
+  assert.equal(texts.get(note.path), "![图](assets/shared.jpg)");
+  assert.equal(texts.get(shared.path), "![另一处](assets/shared.jpg)");
+  assert.deepEqual(coverCalls, [[oldImg.path, newPath, [shared.path]]]);
+  assert.equal(store.has(oldImg.path), false);
+  assert.equal(store.has(newPath), true);
+});

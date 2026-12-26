@@ -275,7 +275,9 @@
 /* Image optimization modal & panel actions */
 .ml-image-actions-top { display: flex; flex-direction: column; gap: 8px; }
 .ml-optimize-modal { display: flex; flex-direction: column; gap: 10px; }
-.ml-optimize-summary { font-size: 13px; font-weight: 600; padding: 8px 12px; border-radius: 6px; background: var(--background-secondary); }
+.ml-optimize-summary-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 6px; background: var(--background-secondary); }
+.ml-optimize-summary { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; }
+.ml-optimize-toggle-all { flex: none; font-size: 12px; padding: 2px 8px; height: auto; }
 .ml-optimize-list { display: flex; flex-direction: column; gap: 6px; max-height: 320px; overflow-y: auto; border: 1px solid var(--background-modifier-border); border-radius: 6px; padding: 8px; }
 .ml-optimize-item { display: flex; align-items: flex-start; gap: 10px; padding: 6px 8px; border-radius: 4px; cursor: pointer; }
 .ml-optimize-item:hover { background: var(--background-secondary); }
@@ -283,6 +285,7 @@
 .ml-optimize-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .ml-optimize-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .ml-optimize-name { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.ml-optimize-path { font-size: 11px; color: var(--text-faint); overflow-wrap: anywhere; }
 .ml-optimize-badge { font-size: 11px; line-height: 1.4; padding: 1px 6px; border-radius: 4px; background: var(--background-secondary); color: var(--text-muted); border: 1px solid var(--background-modifier-border); }
 .ml-optimize-meta { font-size: 12px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 

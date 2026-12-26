@@ -76,7 +76,10 @@ export function analyzeImagePixels(rgba: Uint8ClampedArray, width: number, heigh
 
   // Sample up to ~60,000 horizontal neighbor pairs to measure flat UI / text area ratio.
   const maxSamples = 60_000;
-  const sampleStep = Math.max(1, Math.floor(totalPixels / maxSamples));
+  let sampleStep = Math.max(1, Math.floor(totalPixels / maxSamples));
+  if (width > 1 && sampleStep > 1 && width % sampleStep === 0) {
+    sampleStep += 1;
+  }
   let sampled = 0;
   let flat = 0;
   for (let p = 0; p < totalPixels; p += sampleStep) {
@@ -99,6 +102,29 @@ export function analyzeImagePixels(rgba: Uint8ClampedArray, width: number, heigh
     flatRatio,
     isGraphic: exactColors !== null || flatRatio >= 0.52,
   };
+}
+
+function alphaBin(a: number): number {
+  if (a === 0) return 0;
+  if (a === 255) return 17;
+  return 1 + ((a - 1) >> 4); // 1..16 for 1..254
+}
+
+function bucketKey(r: number, g: number, b: number, a: number): number {
+  // 6-bit RGB (step 4 separates #f8f8f8 from #ffffff) + 5-bit isolated alpha bins
+  return ((r >> 2) << 17) | ((g >> 2) << 11) | ((b >> 2) << 5) | alphaBin(a);
+}
+
+function sortPaletteByAlphaAndLuminance(palette: [number, number, number, number][]): [number, number, number, number][] {
+  return [...palette].sort((left, right) => {
+    const leftOpaque = left[3] === 255 ? 1 : 0;
+    const rightOpaque = right[3] === 255 ? 1 : 0;
+    if (leftOpaque !== rightOpaque) return leftOpaque - rightOpaque;
+    if (left[3] !== right[3]) return left[3] - right[3];
+    const leftLum = left[0] * 299 + left[1] * 587 + left[2] * 114;
+    const rightLum = right[0] * 299 + right[1] * 587 + right[2] * 114;
+    return leftLum - rightLum;
+  });
 }
 
 /**
@@ -138,7 +164,13 @@ export function encodeQuantizedPng(rgba: Uint8ClampedArray, width: number, heigh
   let palette: [number, number, number, number][];
 
   if (exactFits) {
-    palette = exactPalette;
+    palette = sortPaletteByAlphaAndLuminance(exactPalette);
+    const sortedMap = new Map<number, number>();
+    for (let idx = 0; idx < palette.length; idx += 1) {
+      const [r, g, b, a] = palette[idx];
+      const key = (((r << 24) | (g << 16) | (b << 8) | a) >>> 0);
+      sortedMap.set(key, idx);
+    }
     for (let p = 0; p < totalPixels; p += 1) {
       const i = p * 4;
       const a = rgba[i + 3];
@@ -146,7 +178,7 @@ export function encodeQuantizedPng(rgba: Uint8ClampedArray, width: number, heigh
       const g = a === 0 ? 0 : rgba[i + 1];
       const b = a === 0 ? 0 : rgba[i + 2];
       const key = (((r << 24) | (g << 16) | (b << 8) | a) >>> 0);
-      indices[p] = exactMap.get(key) ?? 0;
+      indices[p] = sortedMap.get(key) ?? 0;
     }
   } else {
     const bucketsMap = new Map<number, ColorBucket>();
@@ -156,8 +188,7 @@ export function encodeQuantizedPng(rgba: Uint8ClampedArray, width: number, heigh
       const r = a === 0 ? 0 : rgba[i];
       const g = a === 0 ? 0 : rgba[i + 1];
       const b = a === 0 ? 0 : rgba[i + 2];
-      // 19-bit quantized key: 5b R, 5b G, 5b B, 4b A
-      const key = ((r >> 3) << 14) | ((g >> 3) << 9) | ((b >> 3) << 4) | (a >> 4);
+      const key = bucketKey(r, g, b, a);
       const bucket = bucketsMap.get(key);
       if (bucket) {
         bucket.count += 1;
@@ -201,7 +232,7 @@ export function encodeQuantizedPng(rgba: Uint8ClampedArray, width: number, heigh
       boxes.push(second);
     }
 
-    palette = boxes.map((box) => {
+    const rawPalette: [number, number, number, number][] = boxes.map((box) => {
       let rSum = 0, gSum = 0, bSum = 0, aSum = 0, total = 0;
       for (const bucket of box.buckets) {
         rSum += bucket.rSum;
@@ -215,21 +246,25 @@ export function encodeQuantizedPng(rgba: Uint8ClampedArray, width: number, heigh
       if (a === 0) return [0, 0, 0, 0];
       return [Math.round(rSum / total), Math.round(gSum / total), Math.round(bSum / total), a];
     });
+    palette = sortPaletteByAlphaAndLuminance(rawPalette);
 
-    const lookupCache = new Map<number, number>();
+    // Precompute palette mapping from each bucket's weighted mean color (no scanline bias).
+    const bucketToPalette = new Map<number, number>();
+    for (const [key, bucket] of bucketsMap) {
+      const a = Math.round(bucket.aSum / bucket.count);
+      const r = a === 0 ? 0 : Math.round(bucket.rSum / bucket.count);
+      const g = a === 0 ? 0 : Math.round(bucket.gSum / bucket.count);
+      const b = a === 0 ? 0 : Math.round(bucket.bSum / bucket.count);
+      bucketToPalette.set(key, nearestPaletteIndex(palette, r, g, b, a));
+    }
+
     for (let p = 0; p < totalPixels; p += 1) {
       const i = p * 4;
       const a = rgba[i + 3];
       const r = a === 0 ? 0 : rgba[i];
       const g = a === 0 ? 0 : rgba[i + 1];
       const b = a === 0 ? 0 : rgba[i + 2];
-      const key = ((r >> 3) << 14) | ((g >> 3) << 9) | ((b >> 3) << 4) | (a >> 4);
-      let idx = lookupCache.get(key);
-      if (idx === undefined) {
-        idx = nearestPaletteIndex(palette, r, g, b, a);
-        lookupCache.set(key, idx);
-      }
-      indices[p] = idx;
+      indices[p] = bucketToPalette.get(bucketKey(r, g, b, a)) ?? 0;
     }
   }
 
@@ -298,8 +333,11 @@ function nearestPaletteIndex(palette: [number, number, number, number][], r: num
     const dr = r - entry[0];
     const dg = g - entry[1];
     const db = b - entry[2];
-    const da = (a - entry[3]) * 2;
-    const dist = dr * dr + dg * dg + db * db + da * da;
+    const da = (a - entry[3]) * 4;
+    let penalty = 0;
+    if (a === 255 && entry[3] < 255) penalty = 1_000_000;
+    else if (a === 0 && entry[3] > 0) penalty = 1_000_000;
+    const dist = dr * dr + dg * dg + db * db + da * da + penalty;
     if (dist < bestDist) {
       bestDist = dist;
       best = i;
@@ -312,32 +350,13 @@ function nearestPaletteIndex(palette: [number, number, number, number][], r: num
 function buildIndexedPng(width: number, height: number, palette: [number, number, number, number][], indices: Uint8Array): Uint8Array {
   const rowSize = width + 1;
   const raw = new Uint8Array(rowSize * height);
-  const subRow = new Uint8Array(width);
 
+  // Per PNG spec §12.8, Filter 0 (None) is faster and usually compresses better for indexed images.
   for (let y = 0; y < height; y += 1) {
     const srcOffset = y * width;
     const dstOffset = y * rowSize;
-
-    // Compare filter 0 (None) vs filter 1 (Sub) with minimum sum heuristic.
-    let noneSum = 0;
-    let subSum = 0;
-    let prev = 0;
-    for (let x = 0; x < width; x += 1) {
-      const value = indices[srcOffset + x];
-      noneSum += value < 128 ? value : 256 - value;
-      const delta = (value - prev) & 0xff;
-      subRow[x] = delta;
-      subSum += delta < 128 ? delta : 256 - delta;
-      prev = value;
-    }
-
-    if (subSum < noneSum) {
-      raw[dstOffset] = 1;
-      raw.set(subRow, dstOffset + 1);
-    } else {
-      raw[dstOffset] = 0;
-      raw.set(indices.subarray(srcOffset, srcOffset + width), dstOffset + 1);
-    }
+    raw[dstOffset] = 0;
+    raw.set(indices.subarray(srcOffset, srcOffset + width), dstOffset + 1);
   }
 
   const ihdr = new Uint8Array(13);

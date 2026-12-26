@@ -299,3 +299,37 @@ test("oversized draft HTML stops before uploading body images, while large data 
   assert.equal(okFake.calls.body.length, 1);
   assert.equal(okFake.calls.cover, 1);
 });
+
+test("already-prepared local images under 1 MB are not double-compressed when uploading draft", async () => {
+  const prevBitmap = globalThis.createImageBitmap;
+  let decodeCalls = 0;
+  globalThis.createImageBitmap = async () => {
+    decodeCalls += 1;
+    return { width: 1200, height: 800, close() {} };
+  };
+  try {
+    // 800 KB payload (>= wechat-hd 750 KB threshold, < 1 MB WeChat limit)
+    const raw = new Uint8Array(800 * 1024);
+    raw.set([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x03, 0x20, 0x04, 0xb0], 0);
+    const dataUrl = `data:image/jpeg;base64,${Buffer.from(raw).toString("base64")}`;
+    const fake = client();
+    const cover = new Uint8Array(64);
+    cover.set([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x02, 0x58, 0x04, 0xb0], 0);
+    const prepared = await prepareDraft({
+      title: "标题",
+      author: "",
+      html: `<section><img src="${dataUrl}"></section>`,
+      plainText: "正文",
+      images: [{ number: 1, label: "已预处理图", source: "assets/photo.jpg", kind: "local", dataUrl }],
+      coverBytes: cover.buffer,
+      coverMime: "image/jpeg",
+      imageOptimization: "wechat-hd",
+      client: fake,
+    });
+    assert.equal(decodeCalls, 0);
+    assert.equal(prepared.transformedImages, 0);
+    assert.equal(fake.calls.body.length, 1);
+  } finally {
+    globalThis.createImageBitmap = prevBitmap;
+  }
+});

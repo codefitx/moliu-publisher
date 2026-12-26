@@ -4,6 +4,8 @@ import { imageStatus, readableImageSource } from "../core/image-handoff";
 import { formatBytes } from "../core/local-image-optimize";
 
 export interface ImagesPanelActions {
+  hasCover?: boolean;
+  optimizeDisabled?: boolean;
   onDownloadBundle: () => void;
   onOptimizeLocalImages?: () => void;
   onCopyImage: (image: ArticleImage) => void;
@@ -53,13 +55,28 @@ export function renderImagesPanel(panel: HTMLElement, images: ArticleImage[], ac
   });
   if (!images.length) {
     panel.createEl("p", { text: "当前正文没有图片。" });
+    if (actions.hasCover && actions.onOptimizeLocalImages) {
+      const topActions = panel.createDiv({ cls: "ml-image-actions-top" });
+      const optimizeButton = topActions.createEl("button", {
+        text: "优化本地原图…",
+        cls: "ml-full-button",
+        attr: { type: "button", "data-action": "optimize-local" },
+      });
+      optimizeButton.disabled = Boolean(actions.optimizeDisabled);
+      optimizeButton.addEventListener("click", actions.onOptimizeLocalImages);
+    }
     return;
   }
   const topActions = panel.createDiv({ cls: "ml-image-actions-top" });
   const bundleButton = topActions.createEl("button", { text: "导出补图材料", cls: "ml-full-button", attr: { type: "button" } });
   bundleButton.addEventListener("click", actions.onDownloadBundle);
   if (actions.onOptimizeLocalImages) {
-    const optimizeButton = topActions.createEl("button", { text: "优化本地原图…", cls: "ml-full-button", attr: { type: "button" } });
+    const optimizeButton = topActions.createEl("button", {
+      text: "优化本地原图…",
+      cls: "ml-full-button",
+      attr: { type: "button", "data-action": "optimize-local" },
+    });
+    optimizeButton.disabled = Boolean(actions.optimizeDisabled);
     optimizeButton.addEventListener("click", actions.onOptimizeLocalImages);
   }
   panel.createEl("p", { cls: "ml-hint", text: "包含已读取图片与逐张清单，解压后可用于后台补图。补图包不下载外链；未导出项会列在清单中。导出时已按设置自动优化图片，不会改动原文件。" });

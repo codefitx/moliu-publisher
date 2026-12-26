@@ -1,6 +1,6 @@
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { isAnimatedGif, optimizeImage, readImageDimensions } from "../src/core/image-optimize.ts";
+import { isAnimatedGif, isIndexedPng, optimizeImage, readImageDimensions } from "../src/core/image-optimize.ts";
 
 const previousBitmap = globalThis.createImageBitmap;
 const previousCreateEl = globalThis.createEl;
@@ -9,14 +9,16 @@ afterEach(() => {
   globalThis.createEl = previousCreateEl;
 });
 
-function makePngHeader(width, height, totalSize = 64) {
-  const bytes = new Uint8Array(Math.max(totalSize, 24));
+function makePngHeader(width, height, totalSize = 64, colorType = 6) {
+  const bytes = new Uint8Array(Math.max(totalSize, 26));
   bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
   const view = new DataView(bytes.buffer);
   view.setUint32(8, 13, false);
   bytes.set([0x49, 0x48, 0x44, 0x52], 12);
   view.setUint32(16, width, false);
   view.setUint32(20, height, false);
+  bytes[24] = 8;
+  bytes[25] = colorType;
   return bytes;
 }
 
@@ -139,4 +141,118 @@ test("monotonic guard keeps original bytes when re-encoding produces a larger fi
   assert.equal(result.transformed, false);
   assert.equal(result.skippedReason, "not-smaller");
   assert.equal(result.bytes, raw);
+});
+
+test("PNG-32 screenshots optimize above 200 KB while indexed PNG-8 skips below 750 KB", async () => {
+  const indexed = makePngHeader(1200, 700, 400 * 1024, 3);
+  const rgba32 = makePngHeader(1200, 700, 400 * 1024, 6);
+  assert.equal(isIndexedPng(indexed), true);
+  assert.equal(isIndexedPng(rgba32), false);
+
+  let decodeCount = 0;
+  globalThis.createImageBitmap = async () => { decodeCount += 1; return { width: 1200, height: 700, close() {} }; };
+  globalThis.createEl = () => ({
+    width: 0,
+    height: 0,
+    getContext: () => ({
+      imageSmoothingEnabled: true,
+      imageSmoothingQuality: "high",
+      drawImage() {},
+      clearRect() {},
+      fillRect() {},
+      fillStyle: "",
+      getImageData: (_x, _y, w, h) => {
+        const data = new Uint8ClampedArray(w * h * 4);
+        data.fill(255);
+        return { data };
+      },
+    }),
+    toBlob(resolve, mime) {
+      resolve(new Blob([new Uint8Array(300 * 1024)], { type: mime }));
+    },
+  });
+
+  const indexedRes = await optimizeImage(indexed, "image/png", { preset: "wechat-hd" });
+  assert.equal(indexedRes.skippedReason, "optimal");
+  assert.equal(decodeCount, 0);
+
+  const rgbaRes = await optimizeImage(rgba32, "image/png", { preset: "wechat-hd" });
+  assert.equal(rgbaRes.transformed, true);
+  assert.equal(rgbaRes.mime, "image/png");
+  assert.equal(decodeCount, 1);
+  assert.ok(rgbaRes.optimizedBytes < rgbaRes.originalBytes);
+});
+
+test("opaque WebP UI graphic routes to PNG-8 instead of blurry JPEG", async () => {
+  const webp = new Uint8Array(500 * 1024);
+  webp.set([0x52, 0x49, 0x46, 0x46], 0);
+  webp.set([0x57, 0x45, 0x42, 0x50], 8);
+  const blobMimes = [];
+  globalThis.createImageBitmap = async () => ({ width: 800, height: 600, close() {} });
+  globalThis.createEl = () => ({
+    width: 0,
+    height: 0,
+    getContext: () => ({
+      imageSmoothingEnabled: true,
+      imageSmoothingQuality: "high",
+      drawImage() {},
+      clearRect() {},
+      fillRect() {},
+      fillStyle: "",
+      getImageData: (_x, _y, w, h) => {
+        const data = new Uint8ClampedArray(w * h * 4);
+        data.fill(255);
+        return { data };
+      },
+    }),
+    toBlob(resolve, mime) {
+      blobMimes.push(mime);
+      resolve(new Blob([new Uint8Array(100 * 1024)], { type: mime }));
+    },
+  });
+  const res = await optimizeImage(webp, "image/webp", { preset: "wechat-hd" });
+  assert.equal(res.transformed, true);
+  assert.equal(res.mime, "image/png");
+  assert.equal(blobMimes.includes("image/jpeg"), false);
+});
+
+test("oversized opaque PNG exceeding maxBytes tries full-resolution JPEG before downscaling PNG", async () => {
+  const raw = makePngHeader(1400, 900, 2 * 1024 * 1024, 6);
+  const jpegSizes = [];
+  globalThis.createImageBitmap = async () => ({ width: 1400, height: 900, close() {} });
+  globalThis.createEl = () => ({
+    width: 0,
+    height: 0,
+    getContext: () => ({
+      imageSmoothingEnabled: true,
+      imageSmoothingQuality: "high",
+      drawImage() {},
+      clearRect() {},
+      fillRect() {},
+      fillStyle: "",
+      // No getImageData so PNG falls back to canvas.toBlob (simulating large opaque photo PNG)
+    }),
+    toBlob(resolve, mime) {
+      if (mime === "image/png") {
+        resolve(new Blob([new Uint8Array(1200 * 1024)], { type: mime }));
+      } else {
+        jpegSizes.push(this.width);
+        resolve(new Blob([new Uint8Array(300 * 1024)], { type: mime }));
+      }
+    },
+  });
+  const res = await optimizeImage(raw, "image/png", { preset: "wechat-hd", maxBytes: 1024 * 1024 });
+  assert.equal(res.transformed, true);
+  assert.equal(res.mime, "image/jpeg");
+  assert.equal(res.width, 1400);
+  assert.deepEqual(jpegSizes, [1400]);
+});
+
+test("sub-MB maxBytes reports limit in KB instead of rounding to 0 MB", async () => {
+  const raw = makePngHeader(800, 600, 500 * 1024, 6);
+  globalThis.createImageBitmap = undefined;
+  await assert.rejects(
+    () => optimizeImage(raw, "image/png", { preset: "wechat-hd", maxBytes: 400 * 1024 }),
+    /400 KB/,
+  );
 });

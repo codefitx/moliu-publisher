@@ -80,6 +80,32 @@ test("oversized, ultrawide, and heavy clipboard images raise actionable prefligh
   assert.ok(ids(report).includes("images:clipboard-heavy"));
 });
 
+test("duplicate images deduplicate optimization, oversize, and ultrawide counts while summing clipboard payload", () => {
+  const shared = {
+    label: "重复大图",
+    source: "assets/dup.png",
+    kind: "local",
+    originalBytes: 10 * 1024 * 1024,
+    optimizedBytes: 6 * 1024 * 1024,
+    width: 2400,
+    height: 1200,
+    optimized: true,
+  };
+  const images = [
+    { number: 1, ...shared },
+    { number: 2, ...shared },
+  ];
+  const report = runPreflight({ ...base, images });
+  const localIssue = report.issues.find((i) => i.id === "images:local");
+  const oversizeIssue = report.issues.find((i) => i.id === "images:oversize");
+  const wideIssue = report.issues.find((i) => i.id === "images:ultrawide");
+  const heavyIssue = report.issues.find((i) => i.id === "images:clipboard-heavy");
+  assert.match(localIssue.detail, /其中 1 张导出已自动优化/);
+  assert.match(oversizeIssue.title, /^1 张图片仍超过 1 MB$/);
+  assert.match(wideIssue.title, /^1 张图片宽度超过 2000 px$/);
+  assert.match(heavyIssue.title, /12\.0 MB/);
+});
+
 test("repeating the article title at the top of the body raises a delivery warning", () => {
   const report = runPreflight({ ...base, bodyTitleRepeated: true });
   const issue = report.issues.find((item) => item.id === "delivery:body-title");

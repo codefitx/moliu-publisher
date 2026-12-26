@@ -3,7 +3,7 @@ import { contentHash, slugify, svgToPng } from "./cover";
 import { imageKind, imageMime } from "./media";
 import { findMermaidBlocks, imageReferences, type MermaidBlock } from "./markdown";
 import { decodeImageData, imageLocation } from "./image-handoff";
-import { optimizeImage } from "./image-optimize";
+import { optimizeImage, readImageDimensions } from "./image-optimize";
 import type { ArticleImage, ImageOptimizationPreset } from "../types";
 
 export { findMermaidBlocks, type MermaidBlock } from "./markdown";
@@ -106,19 +106,33 @@ async function cachedEncodedAsset(app: App, file: TFile, preset: ImageOptimizati
 }
 
 /** WeChat removes SVG support, so rasterize local SVGs before inlining. */
-async function svgToEncodedAsset(app: App, file: TFile): Promise<EncodedAsset> {
+async function svgToEncodedAsset(app: App, file: TFile, preset: ImageOptimizationPreset): Promise<EncodedAsset> {
   try {
     const svg = await app.vault.cachedRead(file);
     const { width, height } = diagramDimensions(svg);
     const png = new Uint8Array(await svgToPng(svg, width, height));
+    if (preset === "off") {
+      return {
+        dataUrl: `data:image/png;base64,${bytesToBase64(png)}`,
+        size: 0,
+        originalBytes: png.byteLength,
+        optimizedBytes: png.byteLength,
+        width,
+        height,
+        optimized: false,
+      };
+    }
+    const result = await optimizeImage(png, "image/png", { preset, allowAnimatedGif: true });
     return {
-      dataUrl: `data:image/png;base64,${bytesToBase64(png)}`,
+      dataUrl: `data:${result.mime};base64,${bytesToBase64(result.bytes)}`,
       size: 0,
-      originalBytes: png.byteLength,
-      optimizedBytes: png.byteLength,
-      width,
-      height,
-      optimized: false,
+      originalBytes: result.originalBytes,
+      optimizedBytes: result.optimizedBytes,
+      width: result.width ?? width,
+      height: result.height ?? height,
+      originalWidth: result.originalWidth ?? width,
+      originalHeight: result.originalHeight ?? height,
+      optimized: result.transformed,
     };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
@@ -129,7 +143,7 @@ async function svgToEncodedAsset(app: App, file: TFile): Promise<EncodedAsset> {
 async function localImageAsset(app: App, file: TFile, preset: ImageOptimizationPreset): Promise<EncodedAsset | null> {
   const kind = imageKind(file.path);
   if (!kind) return null;
-  return cachedEncodedAsset(app, file, preset, () => kind === "svg" ? svgToEncodedAsset(app, file) : fileToEncodedAsset(app, file, preset));
+  return cachedEncodedAsset(app, file, preset, () => kind === "svg" ? svgToEncodedAsset(app, file, preset) : fileToEncodedAsset(app, file, preset));
 }
 
 function svgLength(value: string | null, fallback: number): number {
@@ -194,7 +208,7 @@ async function writeMermaidDiagram(app: App, file: TFile, block: MermaidBlock, f
   return path;
 }
 
-async function renderMermaids(app: App, file: TFile, content: string): Promise<{ content: string; assets: string[]; mermaidData: Map<string, EncodedAsset> }> {
+async function renderMermaids(app: App, file: TFile, content: string, preset: ImageOptimizationPreset): Promise<{ content: string; assets: string[]; mermaidData: Map<string, EncodedAsset> }> {
   const blocks = findMermaidBlocks(content);
   const mermaidData = new Map<string, EncodedAsset>();
   if (!blocks.length) return { content, assets: [], mermaidData };
@@ -209,7 +223,7 @@ async function renderMermaids(app: App, file: TFile, content: string): Promise<{
       throw new Error(`无法读取生成的 Mermaid 图片：${path}`);
     }
     if (!assets.includes(path)) assets.push(path);
-    const asset = (await localImageAsset(app, diagramFile, "off")) ?? await fileToEncodedAsset(app, diagramFile, "off");
+    const asset = (await localImageAsset(app, diagramFile, preset)) ?? await fileToEncodedAsset(app, diagramFile, preset);
     const placeholder = `moliu-mermaid:${index}`;
     mermaidData.set(placeholder, asset);
     markdown += content.slice(cursor, block.start) + `${block.prefix}![Mermaid 图表](${placeholder})${block.full.endsWith("\n") ? "\n" : ""}`;
@@ -231,7 +245,7 @@ export async function prepareAssets(
 ): Promise<{ content: string; assets: string[]; images: ArticleImage[]; imageSources: Record<string, string> }> {
   // Default to "off" when omitted so callers/tests that don't specify a preset stay byte-exact.
   const preset: ImageOptimizationPreset = options.imageOptimization ?? "off";
-  const rendered = await renderMermaids(app, file, content);
+  const rendered = await renderMermaids(app, file, content, preset);
   const images: ArticleImage[] = [];
   const imageSources: Record<string, string> = Object.create(null) as Record<string, string>;
   const loaded = new Map<string, Partial<ArticleImage>>();
@@ -283,8 +297,17 @@ export async function prepareAssets(
           image.originalHeight = asset.originalHeight;
           image.optimized = asset.optimized;
         } else if (kind === "embedded") {
-          decodeImageData(ref.source);
+          const decoded = decodeImageData(ref.source);
+          const mime = imageMime(`image.${decoded.extension}`) || "image/png";
+          const dims = readImageDimensions(decoded.bytes, mime);
           image.dataUrl = ref.source;
+          image.originalBytes = decoded.bytes.byteLength;
+          image.optimizedBytes = decoded.bytes.byteLength;
+          image.width = dims?.width;
+          image.height = dims?.height;
+          image.originalWidth = dims?.width;
+          image.originalHeight = dims?.height;
+          image.optimized = false;
         } else if (kind === "temporary") throw new Error("临时图片地址无法导出或上传，请保存原图后补传。");
       } catch (error) { image.issue = error instanceof Error ? error.message : "图片读取失败，请重新选择。"; }
       loaded.set(ref.source, {

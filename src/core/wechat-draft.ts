@@ -1,7 +1,7 @@
 import type { ArticleImage, ImageOptimizationPreset } from "../types";
 import { decodeImageData } from "./image-handoff";
 import { imageMime } from "./media";
-import { normalizeWechatImage, WECHAT_COVER_LIMIT } from "./wechat-image";
+import { normalizeWechatImage, WECHAT_COVER_LIMIT, WECHAT_IMAGE_LIMIT } from "./wechat-image";
 import { remoteImageIssue, type RemoteImage } from "./wechat-remote-image";
 import { estimateDraftHtmlSize, validateArticleForDraft, WechatApiError, type WechatArticlePayload, type WechatClient } from "./wechat-api";
 
@@ -121,7 +121,12 @@ export async function prepareDraft(source: DraftSource): Promise<DraftPrepared> 
         try {
           const decoded = decodeImageData(src);
           const mime = imageMime(`image.${decoded.extension}`) || "image/png";
-          const normalized = await normalizeWechatImage(decoded.bytes, mime, undefined, source.imageOptimization ?? "off");
+          const alreadyPreparedLocal = source.images.some((item) => item.kind === "local" && item.dataUrl === src);
+          const effectivePreset: ImageOptimizationPreset =
+            alreadyPreparedLocal && (mime === "image/png" || mime === "image/jpeg") && decoded.bytes.byteLength < WECHAT_IMAGE_LIMIT
+              ? "off"
+              : (source.imageOptimization ?? "off");
+          const normalized = await normalizeWechatImage(decoded.bytes, mime, undefined, effectivePreset);
           if (normalized.transformed) transformedCount += 1;
           url = await source.client.uploadContentImage(normalized.bytes, normalized.mime);
           uploaded.set(src, url);

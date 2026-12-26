@@ -320,3 +320,79 @@ test('local image filenames with literal percent signs do not throw URI malforme
   assert.equal(result.images[0].source, 'assets/100%af.png');
   assert.equal(result.images[0].dataUrl, 'data:image/png;base64,AQID');
 });
+
+test('embedded data URLs report decoded byte size and PNG dimensions', async () => {
+  const png = new Uint8Array(26);
+  png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  const view = new DataView(png.buffer);
+  view.setUint32(8, 13, false);
+  png.set([0x49, 0x48, 0x44, 0x52], 12);
+  view.setUint32(16, 640, false);
+  view.setUint32(20, 480, false);
+  const dataUrl = `data:image/png;base64,${Buffer.from(png).toString('base64')}`;
+  const prepared = await prepareAssets(app(), note, `![内嵌](${dataUrl})`);
+  assert.equal(prepared.images.length, 1);
+  assert.equal(prepared.images[0].originalBytes, 26);
+  assert.equal(prepared.images[0].optimizedBytes, 26);
+  assert.equal(prepared.images[0].width, 640);
+  assert.equal(prepared.images[0].height, 480);
+});
+
+test('Mermaid and SVG assets honor imageOptimization preset instead of hardcoding off', async () => {
+  const prevBitmap = globalThis.createImageBitmap;
+  const prevCreateEl = globalThis.createEl;
+  const prevParser = globalThis.DOMParser;
+  const files = new Map();
+  const localApp = app();
+  localApp.fileManager.getAvailablePathForAttachment = async name => `assets/${name}`;
+  localApp.vault.getFileByPath = path => files.get(path) ?? null;
+  localApp.vault.readBinary = async () => {
+    const big = new Uint8Array(400 * 1024);
+    big.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    const v = new DataView(big.buffer);
+    v.setUint32(8, 13, false);
+    big.set([0x49, 0x48, 0x44, 0x52], 12);
+    v.setUint32(16, 2200, false);
+    v.setUint32(20, 800, false);
+    big[25] = 6;
+    return big;
+  };
+  localApp.vault.createBinary = async path => {
+    const file = new globalThis.__MoliuTestFile();
+    Object.assign(file, { path, basename: path, extension: 'png', stat: { mtime: 1000, size: 400 * 1024 } });
+    files.set(path, file);
+  };
+  let decodeCalls = 0;
+  globalThis.createImageBitmap = async () => { decodeCalls += 1; return { width: 2200, height: 800, close() {} }; };
+  globalThis.createEl = () => ({
+    width: 0,
+    height: 0,
+    getContext: () => ({
+      imageSmoothingEnabled: true,
+      imageSmoothingQuality: 'high',
+      drawImage() {},
+      clearRect() {},
+      fillRect() {},
+      fillStyle: '',
+    }),
+    toBlob(resolve, mime) {
+      resolve(new Blob([new Uint8Array(80 * 1024)], { type: mime }));
+    },
+  });
+  globalThis.DOMParser = class {
+    parseFromString() {
+      return { documentElement: { getAttribute: name => name === 'viewBox' ? '0 0 2200 800' : null } };
+    }
+  };
+  try {
+    const prepared = await prepareAssets(localApp, note, '```mermaid\nflowchart LR\nA-->B\n```', { imageOptimization: 'wechat-hd' });
+    assert.equal(decodeCalls, 1);
+    assert.equal(prepared.images[0].optimized, true);
+    assert.equal(prepared.images[0].width, 1440);
+  } finally {
+    globalThis.createImageBitmap = prevBitmap;
+    globalThis.createEl = prevCreateEl;
+    if (prevParser === undefined) delete globalThis.DOMParser;
+    else globalThis.DOMParser = prevParser;
+  }
+});

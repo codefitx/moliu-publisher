@@ -98,3 +98,49 @@ test("encodeQuantizedPng quantizes >256 colors via median-cut into a valid <=256
   assert.ok(plte.data.byteLength <= 64 * 3);
   assert.equal(plte.data.byteLength % 3, 0);
 });
+
+test("encodeQuantizedPng keeps tRNS minimal by placing translucent entries first and isolates opaque white from translucent corner pixels", () => {
+  const { inflateSync } = globalThis.__fflate ?? {};
+  // Build a >256-color image where top-left pixel is near-white translucent (249,249,249,242),
+  // most of the canvas is pure opaque white (255,255,255,255), and a strip has #f8f8f8 + color ramp.
+  const w = 32, h = 24;
+  const rgba = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const i = (y * w + x) * 4;
+      if (y === 0 && x === 0) {
+        rgba[i] = 249; rgba[i + 1] = 249; rgba[i + 2] = 249; rgba[i + 3] = 242;
+      } else if (y < 10) {
+        rgba[i] = 255; rgba[i + 1] = 255; rgba[i + 2] = 255; rgba[i + 3] = 255;
+      } else if (y < 12) {
+        rgba[i] = 248; rgba[i + 1] = 248; rgba[i + 2] = 248; rgba[i + 3] = 255;
+      } else {
+        rgba[i] = (x * 8) & 0xff;
+        rgba[i + 1] = ((y - 12) * 20) & 0xff;
+        rgba[i + 2] = ((x + y) * 7) & 0xff;
+        rgba[i + 3] = 255;
+      }
+    }
+  }
+  const png = encodeQuantizedPng(rgba, w, h, 128);
+  const chunks = parseChunks(png);
+  const plte = chunks.find((c) => c.type === "PLTE");
+  const trns = chunks.find((c) => c.type === "tRNS");
+  assert.ok(plte && trns);
+  // Only the translucent entry should be in tRNS (placed at index 0), never opaque entries.
+  assert.equal(trns.data.byteLength, 1);
+  assert.ok(trns.data[0] < 255);
+  // Confirm #ffffff and #f8f8f8 exist as distinct opaque palette entries.
+  let hasPureWhite = false;
+  let hasNearWhite = false;
+  for (let idx = trns.data.byteLength; idx < plte.data.byteLength / 3; idx += 1) {
+    const r = plte.data[idx * 3];
+    const g = plte.data[idx * 3 + 1];
+    const b = plte.data[idx * 3 + 2];
+    if (r === 255 && g === 255 && b === 255) hasPureWhite = true;
+    if (r === 248 && g === 248 && b === 248) hasNearWhite = true;
+  }
+  assert.equal(hasPureWhite, true);
+  assert.equal(hasNearWhite, true);
+  void inflateSync;
+});

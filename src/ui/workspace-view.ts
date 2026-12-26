@@ -89,6 +89,8 @@ export class EditorialWorkspaceView extends ItemView {
   private busy = false;
   private copying = false;
   private loading = false;
+  private suppressSourceRefresh = false;
+  private optimizeModalOpen = false;
   private needsRefresh = false;
   private refreshVersion = 0;
   private closed = false;
@@ -291,7 +293,7 @@ export class EditorialWorkspaceView extends ItemView {
     this.registerEvent(this.app.workspace.on("layout-change", () => this.flushPendingRefresh()));
   }
   private sourceChanged(path: string): void {
-    if (!this.articleFile) return;
+    if (!this.articleFile || this.suppressSourceRefresh) return;
     const relevant = path === this.articleFile.path || this.sourceImageLinks.some(link =>
       link === path || this.app.metadataCache.getFirstLinkpathDest(link, this.articleFile!.path)?.path === path ||
       // Also detect newly created/deleted attachments not yet in the link index.
@@ -549,7 +551,7 @@ export class EditorialWorkspaceView extends ItemView {
       this.imagesButton.disabled = this.loading || !this.article;
       this.imagesButton.setText(this.loading ? "正在检查图片…" : this.article ? imageSummary(this.article.images) : "图片状态待检查");
     }
-    if (this.copyButton) { this.copyButton.disabled = this.loading || !this.article || this.copying; this.copyButton.setText(this.copying && !this.copyingMetadata ? "正在复制…" : "复制正文"); }
+    if (this.copyButton) { this.copyButton.disabled = this.loading || !this.article || this.copying || this.busy; this.copyButton.setText(this.copying && !this.copyingMetadata ? "正在复制…" : "复制正文"); }
     for (const { field, button } of this.metadataButtons) {
       button.disabled = !this.articleFile || this.copying || ((field === "author" || this.draft.titleEdited) && !this.draft[field].trim());
       button.setText(this.copyingMetadata === field ? "正在复制…" : field === "title" ? "复制标题" : "复制作者");
@@ -557,15 +559,19 @@ export class EditorialWorkspaceView extends ItemView {
     if (this.generateButton) { this.generateButton.disabled = this.busy || !this.article; this.generateButton.setText(this.busy ? "正在处理…" : this.draft.coverPath ? "重新生成封面" : "生成封面"); }
     if (this.importButton) this.importButton.disabled = this.busy || !this.article;
     if (this.draftButton) {
-      this.draftButton.disabled = this.drafting || this.preparingDraft || this.loading || !this.article;
+      this.draftButton.disabled = this.drafting || this.preparingDraft || this.loading || this.busy || !this.article;
       this.draftButton.setText(this.drafting ? "存草稿中…" : draftMediaIdForAccount(this.draft, this.plugin.settings.wechatAppId) ? "更新草稿" : "存草稿");
     }
+    const optimizeButton = this.imagesPanel?.querySelector<HTMLButtonElement>('[data-action="optimize-local"]');
+    if (optimizeButton) optimizeButton.disabled = this.busy || this.optimizeModalOpen || this.loading;
     this.updatePreflightStatus();
   }
   private clearPreviewError(): void { this.previewErrorEl?.empty(); this.previewErrorEl?.hide(); }
   private renderImageList(): void {
     if (!this.imagesPanel) return;
     renderImagesPanel(this.imagesPanel, this.article?.images || [], {
+      hasCover: Boolean(this.draft.coverPath && this.app.vault.getFileByPath(this.draft.coverPath)),
+      optimizeDisabled: this.busy || this.optimizeModalOpen || this.loading,
       onDownloadBundle: () => this.downloadImages(),
       onOptimizeLocalImages: () => void this.optimizeLocalImages(),
       onCopyImage: (image) => void this.copyImage(image),
@@ -583,7 +589,7 @@ export class EditorialWorkspaceView extends ItemView {
     openImagePreviewModal(this.app, image, (target) => void this.copyImage(target));
   }
   async optimizeLocalImages(): Promise<void> {
-    if (this.closed || this.busy || !this.articleFile) return;
+    if (this.closed || this.busy || this.optimizeModalOpen || !this.articleFile) return;
     const file = this.articleFile;
     this.busy = true;
     this.updateActions();
@@ -591,15 +597,36 @@ export class EditorialWorkspaceView extends ItemView {
     try {
       const content = await this.readSource(file);
       if (this.closed || this.articleFile !== file) return;
-      const plan = await planLocalImageOptimization(this.app, file, content, this.draft, this.plugin.settings.imageOptimization);
+      const plan = await planLocalImageOptimization(
+        this.app,
+        file,
+        content,
+        this.draft,
+        this.plugin.settings.imageOptimization,
+        this.plugin.drafts,
+      );
       notice.hide();
       if (!plan.items.length) {
-        new Notice("当前文章的本地图片均已达标，无需重复压缩。");
+        if (plan.failedFiles.length) {
+          const names = plan.failedFiles.slice(0, 3).map((item) => item.name).join("、");
+          new Notice(`没有可优化的图片；另有 ${plan.failedFiles.length} 张读取或解码失败（${names}）。`, 8000);
+        } else {
+          new Notice("当前文章的本地图片均已达标，无需重复压缩。");
+        }
         return;
       }
-      new ImageOptimizeModal(this.app, plan, ({ selected, moveOriginalToTrash }) => {
-        void this.applyLocalOptimization(file, selected, moveOriginalToTrash);
-      }).open();
+      this.optimizeModalOpen = true;
+      new ImageOptimizeModal(
+        this.app,
+        plan,
+        ({ selected, moveOriginalToTrash }) => {
+          void this.applyLocalOptimization(file, selected, moveOriginalToTrash);
+        },
+        () => {
+          this.optimizeModalOpen = false;
+          this.updateActions();
+        },
+      ).open();
     } catch (error) {
       notice.hide();
       new Notice(`图片分析失败：${this.errorText(error)}`);
@@ -609,16 +636,28 @@ export class EditorialWorkspaceView extends ItemView {
     }
   }
   private async applyLocalOptimization(file: TFile, selected: LocalImagePlanItem[], moveOriginalToTrash: boolean): Promise<void> {
-    if (this.closed || this.busy || !selected.length) return;
+    if (this.closed) {
+      new Notice("排版视图已关闭，请重新打开后再执行优化。");
+      return;
+    }
+    if (this.busy || !selected.length) return;
     this.busy = true;
+    this.suppressSourceRefresh = true;
     this.updateActions();
     const notice = new Notice(`正在优化本地图片 0/${selected.length}…`, 0);
     try {
       const result = await applyLocalImageOptimization(this.app, file, selected, {
         moveOriginalToTrash,
         onProgress: (current, total, name) => notice.setMessage(`正在优化 ${current}/${total}：${name}`),
-        onCoverPathChange: async (_oldPath, newPath) => {
-          await this.commitCover(file.path, newPath);
+        onCoverPathChange: async (_oldPath, newPath, affectedNotePaths) => {
+          const paths = new Set<string>();
+          if (selected.some((item) => item.isCover && (item.oldPath === _oldPath || item.targetPath === newPath))) {
+            paths.add(file.path);
+          }
+          for (const notePath of affectedNotePaths ?? []) paths.add(notePath);
+          for (const notePath of paths) {
+            await this.commitCover(notePath, newPath);
+          }
         },
       });
       notice.hide();
@@ -632,13 +671,14 @@ export class EditorialWorkspaceView extends ItemView {
       } else {
         new Notice(`优化失败：${result.errors.join("；")}`, 9000);
       }
-      if (!this.closed && this.articleFile === file) await this.refresh();
     } catch (error) {
       notice.hide();
       new Notice(`优化本地图片失败：${this.errorText(error)}`);
     } finally {
+      this.suppressSourceRefresh = false;
       this.busy = false;
       this.updateActions();
+      if (!this.closed && this.articleFile === file) await this.refresh();
     }
   }
   private downloadImages(): void {
@@ -876,7 +916,14 @@ export class EditorialWorkspaceView extends ItemView {
         new Notice(`正文约 ${Math.round(estimated.bytes / 1024)} KB，超过公众号草稿接口的 1 MB 上限；请拆分文章或压缩内容。`);
         return;
       }
-      const summary = buildDraftSummary({ article, draft, coverFile, appId, accountId: this.plugin.settings.wechatAccountId || "" });
+      const summary = buildDraftSummary({
+        article,
+        draft,
+        coverFile,
+        appId,
+        accountId: this.plugin.settings.wechatAccountId || "",
+        apiBaseUrl: this.plugin.settings.wechatApiBaseUrl,
+      });
       new DraftConfirmModal(this.app, summary, (createNew) => void this.performDraft({ article, file, draft, coverFile, appId, secret }, createNew)).open();
     } finally {
       this.preparingDraft = false;
@@ -1027,7 +1074,13 @@ export class EditorialWorkspaceView extends ItemView {
       await this.refresh();
       if (this.closed || file !== this.articleFile || !this.article || this.loading) return;
       const summary = imageSummary(this.article.images);
-      const optimized = this.article.images.filter((image) => image.optimized && image.originalBytes && image.optimizedBytes !== undefined && image.optimizedBytes < image.originalBytes);
+      const uniqueOptimized = new Map<string, ArticleImage>();
+      for (const image of this.article.images) {
+        if (!image.optimized || !image.originalBytes || image.optimizedBytes === undefined || image.optimizedBytes >= image.originalBytes) continue;
+        const key = image.source || image.dataUrl || String(image.number);
+        if (!uniqueOptimized.has(key)) uniqueOptimized.set(key, image);
+      }
+      const optimized = [...uniqueOptimized.values()];
       const optBefore = optimized.reduce((sum, image) => sum + (image.originalBytes ?? 0), 0);
       const optAfter = optimized.reduce((sum, image) => sum + (image.optimizedBytes ?? 0), 0);
       const optNote = optimized.length ? `已自动优化 ${optimized.length} 张图片（${formatBytes(optBefore)} → ${formatBytes(optAfter)}）。` : "";
