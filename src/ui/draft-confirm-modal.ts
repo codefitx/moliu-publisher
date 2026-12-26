@@ -26,6 +26,7 @@ export class DraftConfirmModal extends Modal {
   }
 
   onOpen(): void {
+    this.createNew = false;
     this.untrackModal = this.trackModal?.(this) ?? null;
     this.titleEl.setText(this.summary.update ? "更新公众号草稿" : "保存到公众号草稿箱");
     this.contentEl.addClass("ml-draft-confirm");

@@ -6,6 +6,7 @@ export class PasteCheckModal extends Modal {
   private target: HTMLElement | null = null;
   private reportEl: HTMLElement | null = null;
   private untrackModal: (() => void) | null = null;
+  private inspectTimer: number | null = null;
 
   constructor(
     app: App,
@@ -55,7 +56,11 @@ export class PasteCheckModal extends Modal {
     target.addEventListener("paste", () => {
       // Do not preventDefault: keep the browser's own paste pipeline, then
       // inspect what actually landed in the editable area.
-      this.contentEl.win.setTimeout(() => this.inspect(), 0);
+      if (this.inspectTimer !== null) this.contentEl.win?.clearTimeout?.(this.inspectTimer);
+      this.inspectTimer = this.contentEl.win.setTimeout(() => {
+        this.inspectTimer = null;
+        this.inspect();
+      }, 0);
     });
     target.focus();
   }
@@ -138,6 +143,10 @@ export class PasteCheckModal extends Modal {
   }
 
   onClose(): void {
+    if (this.inspectTimer !== null) {
+      this.contentEl.win?.clearTimeout?.(this.inspectTimer);
+      this.inspectTimer = null;
+    }
     this.untrackModal?.();
     this.untrackModal = null;
     this.frame = null;

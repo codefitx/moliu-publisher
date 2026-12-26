@@ -707,3 +707,58 @@ test("rewriteImageReference updates non-embed image links and nested image-in-li
     "[[photo-opt.jpg]]",
   ].join("\n"));
 });
+
+test("rewriteImageReference skips quoted link/image titles while keeping nested image-in-link rewrites", () => {
+  const input = [
+    '![图](assets/other.png "参考 [旧图](assets/photo.png)")',
+    '[![alt](assets/photo.png)](https://example.com)',
+  ].join("\n");
+  const out = rewriteImageReference(input, "assets/photo.png", "assets/photo.jpg");
+  assert.equal(out, [
+    '![图](assets/other.png "参考 [旧图](assets/photo.png)")',
+    '[![alt](assets/photo.jpg)](https://example.com)',
+  ].join("\n"));
+});
+
+test("applyLocalImageOptimization does not trash original when same-stem wikilink resolves to a markdown note", async () => {
+  const note = new TFile("posts/demo.md");
+  const oldFile = new TFile("posts/assets/photo.png");
+  const newPath = "posts/assets/photo.jpg";
+  const store = new Map([[oldFile.path, new Uint8Array([1, 2, 3])]]);
+  const noteText = '<img src="assets/photo.png">\n[[photo]]\n';
+
+  const app = {
+    fileManager: {
+      trashFile: async (f) => { store.delete(f.path); },
+    },
+    vault: {
+      createBinary: async (p, buf) => { store.set(p, new Uint8Array(buf)); },
+      getFileByPath: (p) => (store.has(p) ? new TFile(p) : null),
+      process: async (_f, fn) => fn(noteText),
+    },
+    metadataCache: {
+      getFirstLinkpathDest: (link) => (link === "photo" ? new TFile("posts/photo.md") : null),
+    },
+  };
+
+  const result = await applyLocalImageOptimization(app, note, [{
+    file: oldFile,
+    oldPath: oldFile.path,
+    targetPath: newPath,
+    isCover: false,
+    inBody: true,
+    originalMime: "image/png",
+    targetMime: "image/jpeg",
+    originalBytes: 200,
+    optimizedBytes: 80,
+    originalData: new Uint8Array([1, 2, 3]),
+    optimizedData: new Uint8Array([4, 5]),
+    savedBytes: 120,
+    savedPercent: 60,
+  }], { moveOriginalToTrash: true });
+
+  assert.equal(result.applied, 0);
+  assert.equal(result.failed, 1);
+  assert.equal(store.has(oldFile.path), true);
+  assert.equal(store.has(newPath), false);
+});

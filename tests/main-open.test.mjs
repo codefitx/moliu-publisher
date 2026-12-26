@@ -644,9 +644,12 @@ test("onExternalSettingsChange respects writeSeq race, unsaved SettingTab state,
   drainTimers();
   assert.equal(h.plugin.editorialSettingTab.updates, 2);
 
-  // 4. saveWechatSettings notifies open views immediately so draft button flips
+  // 4. saveWechatSettings refreshes open Settings tab and notifies open views immediately
+  doc.activeElement = outsideEl;
+  const updatesBeforeSave = h.plugin.editorialSettingTab.updates;
   await h.plugin.saveWechatSettings("wx-2", "gh_2");
   assert.equal(h.plugin.settings.wechatAppId, "wx-2");
+  assert.equal(h.plugin.editorialSettingTab.updates, updatesBeforeSave + 1);
   assert.deepEqual(syncCalls, [false, false, false]);
 
   // 5. Unloading removes the focusout listener and cancels/blocks any pending timer

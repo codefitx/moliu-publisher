@@ -13,6 +13,7 @@ export class WechatAccountModal extends Modal {
   private untrackModal: (() => void) | null = null;
   private publicIp = "";
   private detectingIp = false;
+  private ipCheckSeq = 0;
   private closed = false;
   private busyAction: "test" | "save" | "clear" | null = null;
   private statusEl: HTMLElement | null = null;
@@ -24,13 +25,15 @@ export class WechatAccountModal extends Modal {
   private ipSetting: Setting | null = null;
   private copyIpButton: { setDisabled(disabled: boolean): void } | null = null;
 
-  constructor(app: App, private plugin: EditorialPublisherPlugin, private onSaved?: () => void) {
+  constructor(app: App, private plugin: EditorialPublisherPlugin, private onSaved?: (action: "save" | "clear") => void) {
     super(app);
   }
 
   onOpen(): void {
     this.closed = false;
     this.busyAction = null;
+    this.detectingIp = false;
+    this.ipCheckSeq += 1;
     this.untrackModal = this.plugin.trackModal?.(this) ?? null;
     this.secret = "";
     this.proxyToken = "";
@@ -76,6 +79,8 @@ export class WechatAccountModal extends Modal {
       .addText((text) => {
         text.setPlaceholder("https://your-proxy.example.com/moliu-wx").setValue(this.apiBaseUrl).onChange((value) => {
           this.apiBaseUrl = value;
+          this.ipCheckSeq += 1;
+          this.detectingIp = false;
           this.publicIp = "";
           this.copyIpButton?.setDisabled(true);
         });
@@ -191,11 +196,12 @@ export class WechatAccountModal extends Modal {
     try { creds = this.credentials(); } catch (error) { this.setStatus(this.errorText(error), true); return; }
     const { appId, secret, apiBaseUrl, proxyToken } = creds;
     if (!appId || !secret) { this.setStatus("请先填写 AppID 和 AppSecret。", true); return; }
+    const seq = ++this.ipCheckSeq;
     this.detectingIp = true;
     this.setStatus("正在检测微信实际看到的出口 IP…");
     try {
       const result = await this.client(appId, secret, apiBaseUrl, proxyToken).checkEgressIp();
-      if (this.closed) return;
+      if (this.closed || seq !== this.ipCheckSeq) return;
       if (result.ip) {
         this.publicIp = result.ip;
         this.copyIpButton?.setDisabled(false);
@@ -209,10 +215,10 @@ export class WechatAccountModal extends Modal {
         this.setStatus("中转服务器出口 IP 已在公众号白名单中，无需再添加本机 IP。");
       }
     } catch (error) {
-      if (this.closed) return;
+      if (this.closed || seq !== this.ipCheckSeq) return;
       this.setStatus(this.errorText(error), true);
     } finally {
-      this.detectingIp = false;
+      if (seq === this.ipCheckSeq) this.detectingIp = false;
     }
   }
 
@@ -241,7 +247,7 @@ export class WechatAccountModal extends Modal {
       });
       if (this.closed) return;
       new Notice("微信草稿箱配置已保存。");
-      this.onSaved?.();
+      this.onSaved?.("save");
       this.close();
     } catch (error) {
       if (this.closed) return;
@@ -255,6 +261,8 @@ export class WechatAccountModal extends Modal {
     if (this.closed || this.busyAction !== null) return;
     const appId = this.appId.trim();
     const accountId = this.accountId.trim();
+    this.ipCheckSeq += 1;
+    this.detectingIp = false;
     this.busyAction = "clear";
     try {
       await this.plugin.saveWechatSettings(appId, accountId, "", { proxyToken: "" });
@@ -272,7 +280,7 @@ export class WechatAccountModal extends Modal {
       this.proxyTokenSetting?.setDesc(`仅在填写中转地址时通过 ${WECHAT_PROXY_TOKEN_HEADER} 发送；只保存到 Obsidian SecretStorage，不写入 data.json。`);
       this.proxyTokenClearButtonEl?.remove();
       this.proxyTokenClearButtonEl = null;
-      this.onSaved?.();
+      this.onSaved?.("clear");
       this.setStatus("AppSecret 和中转密钥已从 Obsidian SecretStorage 清除。");
     } catch (error) {
       if (this.closed) return;
@@ -294,6 +302,8 @@ export class WechatAccountModal extends Modal {
 
   onClose(): void {
     this.closed = true;
+    this.ipCheckSeq += 1;
+    this.detectingIp = false;
     this.busyAction = null;
     this.untrackModal?.();
     this.untrackModal = null;

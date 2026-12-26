@@ -85,12 +85,12 @@ function makePlugin(saveImpl) {
 test("WechatAccountModal guards concurrent save calls so saveWechatSettings and onSaved run once", async () => {
   let resolveSave;
   let saveCalls = 0;
-  let onSavedCalls = 0;
+  const actions = [];
   const plugin = makePlugin(() => {
     saveCalls += 1;
     return new Promise((resolve) => { resolveSave = resolve; });
   });
-  const modal = new WechatAccountModal({}, plugin, () => { onSavedCalls += 1; });
+  const modal = new WechatAccountModal({}, plugin, (action) => { actions.push(action); });
   modal.onOpen();
 
   const first = modal.save();
@@ -99,7 +99,7 @@ test("WechatAccountModal guards concurrent save calls so saveWechatSettings and 
 
   resolveSave();
   await Promise.all([first, second]);
-  assert.equal(onSavedCalls, 1);
+  assert.deepEqual(actions, ["save"]);
   assert.equal(modal.closes, 1);
 });
 
@@ -118,4 +118,43 @@ test("WechatAccountModal skips onSaved and close if closed while save is in flig
   await pending;
   assert.equal(onSavedCalls, 0);
   assert.equal(modal.closes, 1);
+});
+
+test("WechatAccountModal clear passes 'clear' to onSaved and discards stale detectIp responses", async () => {
+  const actions = [];
+  const plugin = makePlugin(async () => {});
+  plugin.app = {};
+  const modal = new WechatAccountModal({}, plugin, (action) => { actions.push(action); });
+  modal.onOpen();
+
+  await modal.clear();
+  assert.deepEqual(actions, ["clear"]);
+
+  // Simulate stale detectIp() resolving after clear()
+  let resolveCheck;
+  modal.client = () => ({
+    checkEgressIp: () => new Promise((resolve) => { resolveCheck = resolve; }),
+  });
+  let copyDisabled = null;
+  modal.copyIpButton = { setDisabled: (d) => { copyDisabled = d; } };
+  const inFlight = modal.detectIp();
+  assert.equal(modal.detectingIp, true);
+
+  await modal.clear();
+  assert.equal(modal.detectingIp, false);
+  assert.equal(copyDisabled, true);
+
+  resolveCheck({ ip: "1.2.3.4", alreadyWhitelisted: false, viaProxy: false });
+  await inFlight;
+  assert.equal(modal.publicIp, "");
+  assert.equal(copyDisabled, true);
+  assert.match(modal.statusEl.textContent, /已从 Obsidian SecretStorage 清除/);
+
+  // Fresh detectIp() after stale request is not blocked
+  modal.client = () => ({
+    checkEgressIp: async () => ({ ip: "5.6.7.8", alreadyWhitelisted: false, viaProxy: false }),
+  });
+  await modal.detectIp();
+  assert.equal(modal.publicIp, "5.6.7.8");
+  assert.equal(copyDisabled, false);
 });

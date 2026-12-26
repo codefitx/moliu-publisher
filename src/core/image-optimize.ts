@@ -287,7 +287,8 @@ export async function optimizeImage(bytes: Uint8Array, mime: string, options: Im
 
     // Legacy strict-limit path when preset === "off" (preserves predictable fallback).
     if (!profile) {
-      const legacyScale = Math.min(1, 4096 / Math.max(bitmap.width, bitmap.height));
+      const legacyMaxWidth = options.maxWidth ?? 4096;
+      const legacyScale = Math.min(1, legacyMaxWidth / bitmap.width, 4096 / bitmap.height);
       const formats = sourceMime === "image/jpeg" ? ["image/jpeg"] : ["image/png", "image/jpeg"];
       for (const format of formats) {
         const scales = format === "image/png" ? [1, 0.8, 0.6, 0.45] : [1, 0.85, 0.7, 0.55, 0.4, 0.25, 0.15];
@@ -488,38 +489,40 @@ function drawResized(
   let srcH = bitmap.height;
 
   const intermediates: HTMLCanvasElement[] = [];
-  while (srcW > targetW * 2 || srcH > targetH * 2) {
-    const nextW = Math.max(targetW, Math.round(srcW / 2));
-    const nextH = Math.max(targetH, Math.round(srcH / 2));
-    const stepCanvas = createEl("canvas");
-    const stepCtx = stepCanvas.getContext("2d");
-    if (!stepCtx) break;
-    stepCanvas.width = nextW;
-    stepCanvas.height = nextH;
-    stepCtx.imageSmoothingEnabled = true;
-    stepCtx.imageSmoothingQuality = "high";
-    stepCtx.drawImage(source, 0, 0, nextW, nextH);
-    source = stepCanvas;
-    srcW = nextW;
-    srcH = nextH;
-    intermediates.push(stepCanvas);
-  }
+  try {
+    while (srcW > targetW * 2 || srcH > targetH * 2) {
+      const nextW = Math.max(targetW, Math.round(srcW / 2));
+      const nextH = Math.max(targetH, Math.round(srcH / 2));
+      const stepCanvas = createEl("canvas");
+      const stepCtx = stepCanvas.getContext("2d");
+      if (!stepCtx) break;
+      intermediates.push(stepCanvas);
+      stepCanvas.width = nextW;
+      stepCanvas.height = nextH;
+      stepCtx.imageSmoothingEnabled = true;
+      stepCtx.imageSmoothingQuality = "high";
+      stepCtx.drawImage(source, 0, 0, nextW, nextH);
+      source = stepCanvas;
+      srcW = nextW;
+      srcH = nextH;
+    }
 
-  canvas.width = targetW;
-  canvas.height = targetH;
-  context.imageSmoothingEnabled = true;
-  context.imageSmoothingQuality = "high";
-  if (matteWhite) {
-    context.fillStyle = "#ffffff";
-    context.fillRect(0, 0, targetW, targetH);
-  } else {
-    context.clearRect(0, 0, targetW, targetH);
-  }
-  context.drawImage(source, 0, 0, targetW, targetH);
-
-  for (const temp of intermediates) {
-    temp.width = 0;
-    temp.height = 0;
+    canvas.width = targetW;
+    canvas.height = targetH;
+    context.imageSmoothingEnabled = true;
+    context.imageSmoothingQuality = "high";
+    if (matteWhite) {
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, targetW, targetH);
+    } else {
+      context.clearRect(0, 0, targetW, targetH);
+    }
+    context.drawImage(source, 0, 0, targetW, targetH);
+  } finally {
+    for (const temp of intermediates) {
+      temp.width = 0;
+      temp.height = 0;
+    }
   }
 }
 

@@ -1071,7 +1071,7 @@ export class EditorialWorkspaceView extends ItemView {
     const appId = (this.plugin.settings.wechatAppId || "").trim();
     const secret = this.plugin.getWechatSecret();
     if (!appId || !secret) {
-      new WechatAccountModal(this.app, this.plugin, () => void this.sendDraft()).open();
+      new WechatAccountModal(this.app, this.plugin, (action) => { if (action === "save") void this.sendDraft(); }).open();
       return;
     }
     let apiBaseUrl: string;
@@ -1079,7 +1079,7 @@ export class EditorialWorkspaceView extends ItemView {
       apiBaseUrl = normalizeWechatApiBaseUrl(this.plugin.settings.wechatApiBaseUrl);
     } catch (error) {
       new Notice(this.errorText(error), 8000);
-      new WechatAccountModal(this.app, this.plugin, () => void this.sendDraft()).open();
+      new WechatAccountModal(this.app, this.plugin, (action) => { if (action === "save") void this.sendDraft(); }).open();
       return;
     }
     const proxyToken = this.plugin.getWechatProxyToken();

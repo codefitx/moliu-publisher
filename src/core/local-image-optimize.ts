@@ -305,9 +305,12 @@ export function rewriteImageReference(
   }
 
   // 2. Standard inline Markdown images and links: ![alt](dest) or [label](dest)
+  const parenRanges: { start: number; end: number }[] = [];
   for (let i = 0; i < content.length - 3; i += 1) {
     if (content[i] !== "[") continue;
     const hasBang = i > 0 && content[i - 1] === "!" && !isEscaped(content, i - 1);
+    const startIdx = hasBang ? i - 1 : i;
+    if (parenRanges.some((r) => startIdx >= r.start && startIdx < r.end)) continue;
     if (hasBang ? isWithinRanges(i - 1, ranges) : (isEscaped(content, i) || isWithinRanges(i, ranges))) continue;
     const labelEnd = scanBalancedBrackets(content, i);
     if (labelEnd === -1) continue;
@@ -318,6 +321,7 @@ export function rewriteImageReference(
     if (content[labelEnd] !== "(") continue;
     const dest = scanInlineDestination(content, labelEnd);
     if (!dest) continue;
+    parenRanges.push({ start: labelEnd, end: dest.closeParen + 1 });
     const rawTarget = content.slice(dest.start, dest.end);
     const nextTarget = mapPath(rawTarget, false, false);
     if (nextTarget) {
@@ -363,16 +367,30 @@ export function rewriteImageReference(
   return out;
 }
 
-function hasValidExtensionlessWikiEmbed(content: string, oldPath: string, newPath: string): boolean {
+function hasValidExtensionlessWikiEmbed(
+  content: string,
+  oldPath: string,
+  newPath: string,
+  resolveLink?: (link: string) => string | null,
+): boolean {
   const oldStemLower = stemOf(oldPath).toLowerCase();
   const newStemLower = stemOf(newPath).toLowerCase();
   if (oldStemLower !== newStemLower) return false;
+  const oldNormLower = normalizeVaultPath(oldPath).toLowerCase();
   const ranges = findProtectedRanges(content);
   for (const match of content.matchAll(/(!?)\[\[([^\]\n]+)\]\]/g)) {
     const start = match.index;
     if (start === undefined || isEscaped(content, start) || isWithinRanges(start, ranges)) continue;
+    const isEmbed = match[1] === "!";
     const rawTarget = match[2].split("|")[0].trim().split(/[?#]/)[0];
-    const decodedLower = decodeLink(rawTarget).toLowerCase();
+    const decoded = decodeLink(rawTarget);
+    if (resolveLink) {
+      const resolved = resolveLink(decoded);
+      if (!resolved || normalizeVaultPath(resolved).toLowerCase() !== oldNormLower) continue;
+    } else if (!isEmbed) {
+      continue;
+    }
+    const decodedLower = decoded.toLowerCase();
     if (decodedLower === oldStemLower || decodedLower.endsWith(`/${oldStemLower}`)) return true;
   }
   return false;
@@ -624,7 +642,7 @@ export async function applyLocalImageOptimization(
               return nextText;
             });
             if (nextText === originalText) {
-              if (!hasValidExtensionlessWikiEmbed(originalText, item.oldPath, item.targetPath)) {
+              if (!hasValidExtensionlessWikiEmbed(originalText, item.oldPath, item.targetPath, resolveLink)) {
                 throw new Error(`未能安全更新 ${targetNote.name} 中的引用链接，已保留原图`);
               }
             } else {

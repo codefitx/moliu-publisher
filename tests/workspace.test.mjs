@@ -1237,3 +1237,25 @@ test('sendDraft snapshots apiBaseUrl and proxyToken and performDraft clears draf
   assert.equal(v.draftSaveFailed, false);
   assert.equal(v.statusEl.text, '排版已保存');
 });
+
+test('sendDraft WechatAccountModal callback ignores clear action so clearing secrets does not stack a second modal', async () => {
+  globalThis.__moliuModalOpens = 0;
+  globalThis.__moliuLastModal = null;
+  const p = plugin();
+  p.settings.wechatAppId = '';
+  p.getWechatSecret = () => '';
+  const v = view(p);
+  v.setArticleFile(A);
+
+  await v.sendDraft();
+  assert.equal(globalThis.__moliuModalOpens, 1);
+  assert.ok(globalThis.__moliuLastModal?.onSaved);
+
+  globalThis.__moliuLastModal.onSaved('clear');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(globalThis.__moliuModalOpens, 1);
+
+  globalThis.__moliuLastModal.onSaved('save');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(globalThis.__moliuModalOpens, 2);
+});

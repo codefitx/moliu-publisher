@@ -176,7 +176,7 @@ async function attachmentFolder(app: App, sourcePath?: string): Promise<string> 
 
 async function saveMermaidDiagram(app: App, folder: string, file: TFile, block: MermaidBlock): Promise<string> {
   const fileName = `${slugify(`${file.basename}-mermaid`)}-${contentHash(`${MERMAID_CACHE_VERSION}:${block.code}`)}.png`;
-  const candidate = normalizePath(`${folder}/${fileName}`);
+  const candidate = normalizePath(folder ? `${folder}/${fileName}` : fileName);
   if (app.vault.getFileByPath(candidate)) return candidate;
   // Rapid refreshes must share one render/write instead of racing to create
   // two files with the same content.

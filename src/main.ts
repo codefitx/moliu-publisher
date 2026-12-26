@@ -118,6 +118,7 @@ export default class EditorialPublisherPlugin extends Plugin {
     };
     this.clearWechatClient();
     await this.persist({ throwOnUnloaded: true });
+    this.editorialSettingTab?.refreshIfOpen();
     this.notifySettingsChanged(false);
   }
   openSettings(id = this.manifest.id): void {
@@ -545,7 +546,7 @@ class EditorialSettingTab extends PluginSettingTab {
         { name: "默认页尾内容", visible: () => this.publisher.settings.footerEnabled, control: { type: "textarea", key: "footerText", defaultValue: "", placeholder: "填写自己的页尾文字" } },
       ] },
       { type: "group", heading: "微信草稿箱", items: [
-        { name: "账号与 AppSecret", desc: this.publisher.settings.wechatAppId ? `AppID ${this.publisher.settings.wechatAppId}${this.publisher.settings.wechatAccountId ? ` · ${this.publisher.settings.wechatAccountId}` : ""}${this.publisher.settings.wechatApiBaseUrl ? ` · 中转 ${wechatApiHostLabel(this.publisher.settings.wechatApiBaseUrl)}` : ""}` : "配置 AppID、公众号 ID 和 AppSecret；AppSecret 存入 Obsidian SecretStorage，不写入 data.json。", render: setting => { setting.addButton(button => button.setButtonText(this.publisher.settings.wechatAppId ? "修改配置" : "配置…").onClick(() => new WechatAccountModal(this.app, this.publisher, () => this.forceUpdate()).open())); } },
+        { name: "账号与 AppSecret", desc: this.publisher.settings.wechatAppId ? `AppID ${this.publisher.settings.wechatAppId}${this.publisher.settings.wechatAccountId ? ` · ${this.publisher.settings.wechatAccountId}` : ""}${this.publisher.settings.wechatApiBaseUrl ? ` · 中转 ${wechatApiHostLabel(this.publisher.settings.wechatApiBaseUrl)}` : ""}` : "配置 AppID、公众号 ID 和 AppSecret；AppSecret 存入 Obsidian SecretStorage，不写入 data.json。", render: setting => { setting.addButton(button => button.setButtonText(this.publisher.settings.wechatAppId ? "修改配置" : "配置…").onClick(() => new WechatAccountModal(this.app, this.publisher).open())); } },
         { name: "IP 白名单", desc: "公众号后台 → 设置与开发 → 基本配置 → IP 白名单。首次测试若提示 40164，按提示把公网 IP 加入白名单后再试。" },
         { name: "只保存草稿", desc: "草稿箱接口只创建/更新草稿，不会群发。正文、图片和封面会发送到微信服务器；图片转存仍需后台保存重开确认。" },
       ] },

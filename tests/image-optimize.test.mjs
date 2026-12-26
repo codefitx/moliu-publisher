@@ -426,3 +426,64 @@ test("JPEG optimization skips redundant pre-draw and pixel readback", async () =
   assert.equal(drawCalls, 1);
   assert.equal(imageDataCalls, 0);
 });
+
+test("preset off honors caller maxWidth when transcoding WebP for WeChat cover", async () => {
+  const webp = new Uint8Array(200 * 1024);
+  webp.set([0x52, 0x49, 0x46, 0x46], 0);
+  webp.set([0x57, 0x45, 0x42, 0x50], 8);
+  globalThis.createImageBitmap = async () => ({ width: 3600, height: 1800, close() {} });
+  globalThis.createEl = () => ({
+    width: 0,
+    height: 0,
+    getContext: () => ({
+      imageSmoothingEnabled: true,
+      imageSmoothingQuality: "high",
+      drawImage() {},
+      clearRect() {},
+      fillRect() {},
+      fillStyle: "",
+    }),
+    toBlob(resolve, mime) {
+      resolve(new Blob([new Uint8Array(80 * 1024)], { type: mime }));
+    },
+  });
+  const res = await optimizeImage(webp, "image/webp", { preset: "off", forceWechatFormat: true, maxWidth: 1800 });
+  assert.equal(res.transformed, true);
+  assert.equal(res.width, 1800);
+  assert.equal(res.height, 900);
+});
+
+test("drawResized zeroes intermediate step canvases when a later drawImage throws", async () => {
+  const canvases = [];
+  let drawCount = 0;
+  const raw = makeJpegHeader(6000, 3000, 2 * 1024 * 1024);
+  globalThis.createImageBitmap = async () => ({ width: 6000, height: 3000, close() {} });
+  globalThis.createEl = () => {
+    const canvas = {
+      width: 0,
+      height: 0,
+      getContext: () => ({
+        imageSmoothingEnabled: true,
+        imageSmoothingQuality: "high",
+        drawImage() {
+          drawCount += 1;
+          if (drawCount >= 2) throw new Error("draw boom");
+        },
+        clearRect() {},
+        fillRect() {},
+        fillStyle: "",
+      }),
+      toBlob(resolve, mime) {
+        resolve(new Blob([new Uint8Array(100 * 1024)], { type: mime }));
+      },
+    };
+    canvases.push(canvas);
+    return canvas;
+  };
+  await assert.rejects(
+    () => optimizeImage(raw, "image/jpeg", { preset: "wechat-hd" }),
+    /draw boom/,
+  );
+  assert.ok(canvases.length >= 2);
+  assert.ok(canvases.every((c) => c.width === 0 && c.height === 0));
+});
