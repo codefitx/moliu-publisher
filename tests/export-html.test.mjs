@@ -383,3 +383,33 @@ test('stripTitleWithMap preserves exact 1-based source line numbers when H1 is n
   assert.equal(lines[3], '正文第一行');
   assert.equal(lineMap[3], 8);
 });
+
+test('finalizeWechatHtml attaches data-w width metadata for PNG, JPEG, GIF, and WebP data URLs', () => {
+  // 1) PNG 320x180
+  const png = new Uint8Array(24);
+  png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  png.set([0x49, 0x48, 0x44, 0x52], 12);
+  new DataView(png.buffer).setUint32(16, 320, false);
+  new DataView(png.buffer).setUint32(20, 180, false);
+  // 2) JPEG SOF0 640x480
+  const jpg = new Uint8Array([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x01, 0xe0, 0x02, 0x80, 0x01, 0x01, 0x11, 0x00]);
+  // 3) GIF 400x200
+  const gif = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x90, 0x01, 0xc8, 0x00]);
+  // 4) WebP VP8L 500x300
+  const webp = new Uint8Array(25);
+  webp.set([0x52, 0x49, 0x46, 0x46], 0);
+  webp.set([0x57, 0x45, 0x42, 0x50], 8);
+  webp.set([0x56, 0x50, 0x38, 0x4c], 12);
+  webp[20] = 0x2f;
+  new DataView(webp.buffer).setUint32(21, 499 | (299 << 14), true);
+
+  const toUrl = (mime, bytes) => `data:${mime};base64,${Buffer.from(bytes).toString('base64')}`;
+  const html = finalizeWechatHtml([
+    `<img src="${toUrl('image/png', png)}">`,
+    `<img src="${toUrl('image/jpeg', jpg)}">`,
+    `<img src="${toUrl('image/gif', gif)}">`,
+    `<img src="${toUrl('image/webp', webp)}">`,
+  ].join(''));
+  const widths = [...parse(html).querySelectorAll('img')].map((el) => el.getAttribute('data-w'));
+  assert.deepEqual(widths, ['320', '640', '400', '500']);
+});

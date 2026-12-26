@@ -177,7 +177,7 @@ function collectContrast(container: HTMLElement): ContrastFailure[] {
     const style = element.ownerDocument.defaultView?.getComputedStyle(element);
     if (!style || style.display === "none" || style.visibility === "hidden") continue;
     const foreground = parseCssColor(style.color);
-    const background = backgroundOf(element);
+    const background = backgroundOf(element, container);
     if (!foreground || !background) continue;
     const ratio = contrastRatio(composite(foreground, background), background);
     const size = Number.parseFloat(style.fontSize) || 16;
@@ -192,10 +192,11 @@ function collectContrast(container: HTMLElement): ContrastFailure[] {
   return failures;
 }
 
-function backgroundOf(element: HTMLElement): Rgb | null {
+function backgroundOf(element: HTMLElement, stopAt: HTMLElement): Rgb | null {
   const chain: HTMLElement[] = [];
-  for (let node: HTMLElement | null = element; node; node = node.parentElement) chain.unshift(node);
-  let background: Rgb = [255, 255, 255];
+  for (let node: HTMLElement | null = element; node; node = node === stopAt ? null : node.parentElement) chain.unshift(node);
+  // Measure against WeChat's dark canvas instead of Obsidian's host body theme.
+  let background: Rgb = [25, 25, 25];
   for (const node of chain) {
     const style = node.ownerDocument.defaultView?.getComputedStyle(node);
     if (!style) continue;

@@ -611,10 +611,32 @@ test("onExternalSettingsChange respects writeSeq race, unsaved SettingTab state,
   drainTimers();
   assert.equal(h.plugin.editorialSettingTab.updates, 1);
 
+  // Normal update() clears pendingRefresh so a later focusout does NOT trigger an extra update
+  doc.activeElement = focusedEl;
+  await h.plugin.onExternalSettingsChange();
+  h.plugin.settingTab?.update();
+  assert.equal(h.plugin.editorialSettingTab.updates, 1);
+  // Simulate closing and reopening settings tab -> normal update() runs
+  h.plugin.editorialSettingTab.update();
+  assert.equal(h.plugin.editorialSettingTab.updates, 2);
+  doc.activeElement = outsideEl;
+  listeners.get("focusout")?.();
+  drainTimers();
+  assert.equal(h.plugin.editorialSettingTab.updates, 2);
+
   // 4. saveWechatSettings notifies open views immediately so draft button flips
   await h.plugin.saveWechatSettings("wx-2", "gh_2");
   assert.equal(h.plugin.settings.wechatAppId, "wx-2");
-  assert.deepEqual(syncCalls, [false, false]);
+  assert.deepEqual(syncCalls, [false, false, false]);
+
+  // 5. Unloading removes the focusout listener and cancels/blocks any pending timer
+  doc.activeElement = focusedEl;
+  await h.plugin.onExternalSettingsChange();
+  listeners.get("focusout")?.();
+  h.plugin.unload();
+  assert.equal(listeners.size, 0);
+  drainTimers();
+  assert.equal(h.plugin.editorialSettingTab, null);
 });
 
 test("vault delete event preserves draft and coverPath when the same path already exists (delayed FSEvents delete)", async () => {

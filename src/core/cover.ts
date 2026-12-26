@@ -97,19 +97,24 @@ export async function svgToPng(svg: string, width = 900, height = 383): Promise<
     image.src = url;
   });
   const canvas = createEl("canvas");
-  canvas.width = Math.max(1, Math.ceil(safeWidth * scale));
-  canvas.height = Math.max(1, Math.ceil(safeHeight * scale));
-  const context = canvas.getContext("2d");
-  if (!context) throw new Error("无法创建图片画布");
-  // Dark-mode conversion cannot see text inside images. Preserve the light
-  // canvas when rasterizing transparent SVG/Mermaid diagrams (spec 4.3.2).
-  context.fillStyle = "#ffffff";
-  context.fillRect(0, 0, canvas.width, canvas.height);
-  context.scale(scale, scale);
-  context.drawImage(image, 0, 0, safeWidth, safeHeight);
-  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
-  if (!blob) throw new Error("无法生成 PNG");
-  return await blob.arrayBuffer();
+  try {
+    canvas.width = Math.max(1, Math.ceil(safeWidth * scale));
+    canvas.height = Math.max(1, Math.ceil(safeHeight * scale));
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("无法创建图片画布");
+    // Dark-mode conversion cannot see text inside images. Preserve the light
+    // canvas when rasterizing transparent SVG/Mermaid diagrams (spec 4.3.2).
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.scale(scale, scale);
+    context.drawImage(image, 0, 0, safeWidth, safeHeight);
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+    if (!blob) throw new Error("无法生成 PNG");
+    return await blob.arrayBuffer();
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }
 
 export async function generateCover(app: App, spec: CoverSpec, sourcePath?: string): Promise<string> {

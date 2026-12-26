@@ -576,6 +576,7 @@ export async function applyLocalImageOptimization(
       } else {
         await app.vault.createBinary(item.targetPath, newBuf);
         const rewrittenBackups: { file: TFile; original: string }[] = [];
+        let coverChanged = false;
         try {
           const targetNotes: TFile[] = [];
           if (item.inBody !== false) targetNotes.push(noteFile);
@@ -606,9 +607,14 @@ export async function applyLocalImageOptimization(
           }
 
           if (hasCoverRef && options.onCoverPathChange) {
+            coverChanged = true;
             await options.onCoverPathChange(item.oldPath, item.targetPath, item.otherCoverNotePaths);
           }
+          await app.fileManager.trashFile(item.file);
         } catch (linkError) {
+          if (coverChanged && hasCoverRef && options.onCoverPathChange) {
+            await options.onCoverPathChange(item.targetPath, item.oldPath, item.otherCoverNotePaths).catch(() => undefined);
+          }
           for (const backup of rewrittenBackups) {
             if (typeof app.vault.modify === "function") {
               await app.vault.modify(backup.file, backup.original).catch(() => undefined);
@@ -620,7 +626,6 @@ export async function applyLocalImageOptimization(
           if (created instanceof TFile) await app.fileManager.trashFile(created).catch(() => undefined);
           throw linkError;
         }
-        await app.fileManager.trashFile(item.file);
       }
       applied += 1;
       totalBefore += item.originalBytes;

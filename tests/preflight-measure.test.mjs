@@ -43,3 +43,35 @@ test("measurePreflight parses the HTML document only once across widths and dark
     dom.window.close();
   }
 });
+
+test("dark-mode contrast measurement isolates background from host document.body", async () => {
+  const dom = new JSDOM("<!doctype html><html><body style='background-color:#ffffff'></body></html>");
+  const prev = {
+    document: globalThis.document,
+    window: globalThis.window,
+    DOMParser: globalThis.DOMParser,
+    getComputedStyle: globalThis.getComputedStyle,
+    NodeFilter: globalThis.NodeFilter,
+    HTMLElement: globalThis.HTMLElement,
+  };
+  Object.assign(globalThis, {
+    document: dom.window.document,
+    window: dom.window,
+    DOMParser: dom.window.DOMParser,
+    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+    NodeFilter: dom.window.NodeFilter,
+    HTMLElement: dom.window.HTMLElement,
+  });
+  try {
+    // Near-white text on a transparent container would fail contrast against a white Obsidian body,
+    // but passes cleanly against WeChat's dark #191919 canvas when host isolation works.
+    const issues = await measurePreflight('<section style="color:#e5e5e5;background-color:transparent"><p>正文</p></section>', "");
+    assert.ok(!issues.some((issue) => issue.group === "dark" && issue.severity !== "info"));
+  } finally {
+    for (const [key, value] of Object.entries(prev)) {
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+    }
+    dom.window.close();
+  }
+});

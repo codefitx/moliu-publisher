@@ -848,6 +848,7 @@ test('handleExternalSettingsChange syncs draft, re-renders or refreshes based on
   v.handleExternalSettingsChange(false);
   assert.equal(v.draft.title, '本地进行中');
   // Releasing busy and running updateActions() flushes deferred sync automatically
+  visible = true;
   v.busy = false;
   v.updateActions();
   assert.equal(v.draft.title, '外部新值');
@@ -924,4 +925,56 @@ test('handleExternalSettingsChange defers while draft editor has focus or saveDr
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(v.draftSaveFailed, false);
   assert.equal(v.pendingExternalSync, null);
+});
+
+test('handleExternalSettingsChange defers re-render when hidden tab receives draft change', async () => {
+  globalThis.__moliuPrepare = async (_app, _settings, { file, content }) => ({ ...prepared(file), markdown: content });
+  const p = plugin();
+  const v = view(p);
+  let visible = true;
+  v.containerEl = { isShown: () => visible };
+  v.setArticleFile(A);
+  await v.refresh();
+
+  let renderCount = 0;
+  const origRender = v.surface.render.bind(v.surface);
+  v.surface.render = (...args) => { renderCount += 1; origRender(...args); };
+
+  visible = false;
+  v.needsRefresh = false;
+  p.drafts[A.path] = { ...p.getDraft(A.path), title: '后台新标题', titleEdited: true };
+  v.handleExternalSettingsChange(false);
+  assert.equal(renderCount, 0);
+  assert.equal(v.needsRefresh, true);
+});
+
+test('applyLocalOptimization aborts cross-extension optimization when editor has unsaved changes', async () => {
+  globalThis.__moliuWorkspaceNotices = [];
+  const p = plugin();
+  const v = view(p);
+  v.setArticleFile(A);
+  v.sourceEditor = { info: { file: A }, editor: { getValue: () => '![img](a.png) unsaved' } };
+  v.app.vault.read = async () => '![img](a.png) saved';
+  v.app.workspace.getLeavesOfType = () => [{ view: { file: A, editor: v.sourceEditor.editor } }];
+  let created = 0;
+  v.app.vault.createBinary = async () => { created += 1; };
+
+  await v.applyLocalOptimization(A, [{
+    file: { path: 'a.png', name: 'a.png' },
+    oldPath: 'a.png',
+    targetPath: 'a.jpg',
+    isCover: false,
+    inBody: true,
+    originalMime: 'image/png',
+    targetMime: 'image/jpeg',
+    originalBytes: 200,
+    optimizedBytes: 80,
+    originalData: new Uint8Array([1]),
+    optimizedData: new Uint8Array([2]),
+    savedBytes: 120,
+    savedPercent: 60,
+  }], true);
+
+  assert.equal(created, 0);
+  assert.ok(globalThis.__moliuWorkspaceNotices.some((msg) => /未保存的编辑/.test(msg)));
 });

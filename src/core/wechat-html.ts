@@ -1,3 +1,5 @@
+import { readImageDimensions } from "./image-optimize";
+
 // WeChat editor spec: public background container, inline-only leaf nodes and
 // ordinary flow. Keep this shared by preview and both clipboard paths.
 export function finalizeWechatHtml(html: string, imageMatte = "#efede7"): string {
@@ -24,7 +26,7 @@ export function finalizeWechatHtml(html: string, imageMatte = "#efede7"): string
       // gray under the official algorithm, so dark transparent drawings remain
       // visible. SVG/Mermaid also get an opaque raster canvas. No skip flags.
       if (!element.style.backgroundColor) element.style.setProperty("background-color", imageMatte);
-      const width = embeddedPngWidth(element.getAttribute("src") || "");
+      const width = embeddedImageWidth(element.getAttribute("src") || "");
       if (width) element.setAttribute("data-w", String(width));
     }
   }
@@ -66,21 +68,21 @@ export function finalizeWechatHtml(html: string, imageMatte = "#efede7"): string
   return document.body.innerHTML;
 }
 
-function embeddedPngWidth(source: string): number | null {
-  if (!/^data:image\/png;base64,/i.test(source)) return null;
+function embeddedImageWidth(source: string): number | null {
+  const match = /^data:image\/(png|jpe?g|gif|webp);base64,/i.exec(source);
+  if (!match) return null;
+  const subtype = match[1].toLowerCase();
+  const mime = subtype === "jpg" ? "image/jpeg" : `image/${subtype}`;
+  const payload = source.slice(match[0].length);
+  const maxChars = mime === "image/jpeg" ? 87_384 : 64;
+  const sliceLen = payload.length > maxChars ? maxChars - (maxChars % 4) : payload.length;
+  if (!sliceLen) return null;
   try {
-    const header = atob(source.slice(22, 66));
-    if (
-      header.slice(0, 8) !== "\x89PNG\r\n\x1a\n" ||
-      header.slice(12, 16) !== "IHDR" ||
-      header.length < 24
-    )
-      return null;
-    const width = Array.from(header.slice(16, 20)).reduce(
-      (value, char) => value * 256 + char.charCodeAt(0),
-      0,
-    );
-    return width > 0 && width <= 0x7fffffff ? width : null;
+    const binary = atob(payload.slice(0, sliceLen));
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    const dims = readImageDimensions(bytes, mime);
+    return dims && dims.width > 0 && dims.width <= 0x7fffffff ? dims.width : null;
   } catch {
     return null;
   }

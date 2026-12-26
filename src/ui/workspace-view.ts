@@ -217,7 +217,8 @@ export class EditorialWorkspaceView extends ItemView {
       if (this.isVisible()) void this.refresh();
       else this.needsRefresh = true;
     } else if (draftChanged && this.article) {
-      this.renderCurrentArticle();
+      if (this.isVisible()) this.renderCurrentArticle();
+      else this.needsRefresh = true;
     }
   }
   getState(): Record<string, unknown> {
@@ -746,6 +747,22 @@ export class EditorialWorkspaceView extends ItemView {
       return;
     }
     if (this.busy || !selected.length) return;
+    if (
+      selected.some((item) => item.targetPath !== item.oldPath && item.inBody !== false)
+      && this.sourceEditor?.info.file?.path === file.path
+      && typeof this.app.vault.read === "function"
+    ) {
+      try {
+        const [editorText, diskText] = await Promise.all([this.readSource(file), this.app.vault.read(file)]);
+        if (editorText !== diskText) {
+          new Notice("当前笔记有未保存的编辑，请先按 Cmd/Ctrl + S 保存后再执行跨格式图片优化。", 8000);
+          return;
+        }
+      } catch {
+        // Proceed if disk comparison is unavailable; applyLocalImageOptimization still guards reference rewrites.
+      }
+    }
+    if (this.closed || this.busy) return;
     this.busy = true;
     this.suppressSourceRefresh = true;
     this.updateActions();
@@ -756,7 +773,7 @@ export class EditorialWorkspaceView extends ItemView {
         onProgress: (current, total, name) => notice.setMessage(`正在优化 ${current}/${total}：${name}`),
         onCoverPathChange: async (_oldPath, newPath, affectedNotePaths) => {
           const paths = new Set<string>();
-          if (selected.some((item) => item.isCover && (item.oldPath === _oldPath || item.targetPath === newPath))) {
+          if (selected.some((item) => item.isCover && (item.oldPath === _oldPath || item.targetPath === newPath || item.oldPath === newPath || item.targetPath === _oldPath))) {
             paths.add(file.path);
           }
           for (const notePath of affectedNotePaths ?? []) paths.add(notePath);

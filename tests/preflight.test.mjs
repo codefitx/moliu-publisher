@@ -379,3 +379,24 @@ test("empty frontmatter does not hide tables before the first horizontal rule", 
   ].join("\n");
   assert.ok(ids(runPreflight({ ...base, markdown })).includes("table:wide:4"));
 });
+
+test("resolved extensionless image embeds and TIFF embeds are not flagged as note embeds", () => {
+  const report = runPreflight({
+    ...base,
+    markdown: "![[architecture]]\n![[scan.tiff]]\n![[other-note]]",
+    images: [
+      { number: 1, label: "architecture", source: "assets/architecture.png", kind: "local" },
+    ],
+  });
+  const embedIssue = report.issues.find((item) => item.id === "syntax:embed");
+  assert.ok(embedIssue);
+  assert.equal(embedIssue.line, 3);
+  assert.match(embedIssue.detail, /共 1 处/);
+});
+
+test("block reference markers on CRLF lines are detected", () => {
+  const report = runPreflight({ ...base, markdown: "一段文字 ^my-block-1\r\n第二段。\r\n" });
+  const issue = report.issues.find((item) => item.id === "syntax:blockref");
+  assert.ok(issue);
+  assert.equal(issue.line, 1);
+});

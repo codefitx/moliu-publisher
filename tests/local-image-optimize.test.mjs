@@ -515,14 +515,22 @@ test("applyLocalImageOptimization rewrites shared notes, aborts if no reference 
     savedPercent: 75,
   };
 
-  // Case 1: cover callback throws -> rollback both rewritten notes & trash new file, keep original
+  // Case 1: cover callback throws -> rollback both rewritten notes, rollback cover path, & trash new file, keep original
+  const rollbackCoverCalls = [];
   const rolledBack = await applyLocalImageOptimization(app, note, [item], {
     moveOriginalToTrash: true,
-    onCoverPathChange: async () => { throw new Error("cover save failed"); },
+    onCoverPathChange: async (o, n, others) => {
+      rollbackCoverCalls.push([o, n, others]);
+      if (o === oldImg.path) throw new Error("cover save failed");
+    },
   });
   assert.equal(rolledBack.failed, 1);
   assert.equal(texts.get(note.path), "![图](assets/shared.png)");
   assert.equal(texts.get(shared.path), "![另一处](assets/shared.png)");
+  assert.deepEqual(rollbackCoverCalls, [
+    [oldImg.path, newPath, [shared.path]],
+    [newPath, oldImg.path, [shared.path]],
+  ]);
   assert.equal(store.has(oldImg.path), true);
   assert.equal(store.has(newPath), false);
 

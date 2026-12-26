@@ -134,6 +134,7 @@ export default class EditorialPublisherPlugin extends Plugin {
     this.register(() => removeIcon(MOLIU_ICON));
     this.register(() => {
       this.unloaded = true;
+      this.editorialSettingTab?.dispose();
       this.editorialSettingTab = null;
       for (const modal of [...this.openModals]) modal.close();
       this.openModals.clear();
@@ -411,19 +412,41 @@ class EditorialSettingTab extends PluginSettingTab {
   private saved = true;
   private suppressHostUpdateUntil = 0;
   private pendingRefresh = false;
+  private disposed = false;
   private focusOutEl: HTMLElement | null = null;
+  private focusOutTimer: number | null = null;
+  private focusOutWin: Window | null = null;
+  private cancelFocusOutTimer(): void {
+    if (this.focusOutTimer !== null) {
+      this.focusOutWin?.clearTimeout?.(this.focusOutTimer);
+      this.focusOutTimer = null;
+      this.focusOutWin = null;
+    }
+  }
   private readonly handleFocusOut = (): void => {
     const el = this.focusOutEl;
-    if (!el || !this.pendingRefresh) return;
+    if (this.disposed || !el || !this.pendingRefresh) return;
+    this.cancelFocusOutTimer();
+    const win = el.ownerDocument?.defaultView ?? window;
     const flush = (): void => {
-      if (!this.pendingRefresh || !this.saved || !el.isConnected) return;
+      this.focusOutTimer = null;
+      this.focusOutWin = null;
+      if (this.disposed || !this.pendingRefresh || !this.saved || !el.isConnected) return;
       const current = el.ownerDocument?.activeElement ?? null;
       if (current && typeof el.contains === "function" && el.contains(current)) return;
       this.forceUpdate();
     };
-    const win = el.ownerDocument?.defaultView ?? window;
-    win.setTimeout(flush, 0);
+    this.focusOutWin = win;
+    this.focusOutTimer = win.setTimeout(flush, 0);
   };
+  dispose(): void {
+    this.disposed = true;
+    this.pendingRefresh = false;
+    this.suppressHostUpdateUntil = 0;
+    this.cancelFocusOutTimer();
+    this.focusOutEl?.removeEventListener?.("focusout", this.handleFocusOut);
+    this.focusOutEl = null;
+  }
   hasUnsavedChanges(): boolean { return !this.saved; }
   markExternalUpdateHandled(): void {
     this.suppressHostUpdateUntil = Date.now() + 200;
@@ -431,6 +454,7 @@ class EditorialSettingTab extends PluginSettingTab {
   private forceUpdate(): void {
     this.suppressHostUpdateUntil = 0;
     this.pendingRefresh = false;
+    this.cancelFocusOutTimer();
     super.update();
   }
   update(): void {
@@ -439,10 +463,12 @@ class EditorialSettingTab extends PluginSettingTab {
       return;
     }
     this.suppressHostUpdateUntil = 0;
+    this.pendingRefresh = false;
+    this.cancelFocusOutTimer();
     super.update();
   }
   private ensureFocusOutListener(el: HTMLElement): void {
-    if (this.focusOutEl === el) return;
+    if (this.disposed || this.focusOutEl === el) return;
     this.focusOutEl?.removeEventListener?.("focusout", this.handleFocusOut);
     this.focusOutEl = el;
     if (typeof el.addEventListener === "function") {

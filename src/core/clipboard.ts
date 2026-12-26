@@ -73,18 +73,20 @@ async function rasterizeToPng(bytes: Uint8Array, mime: string, ownerWindow: Wind
     throw new Error("当前环境无法转换图片格式。");
   }
   const bitmap = await win.createImageBitmap(new win.Blob([new Uint8Array(bytes).buffer], { type: mime }));
+  let canvas: HTMLCanvasElement | null = null;
   try {
     if (!bitmap.width || !bitmap.height) throw new Error("图片尺寸无效。");
-    const canvas = (ownerWindow as Window & { createEl?: typeof createEl }).createEl?.("canvas") ?? createEl("canvas");
+    canvas = (ownerWindow as Window & { createEl?: typeof createEl }).createEl?.("canvas") ?? createEl("canvas");
     canvas.width = bitmap.width;
     canvas.height = bitmap.height;
     const context = canvas.getContext("2d");
     if (!context) throw new Error("当前环境无法绘制图片。");
     context.drawImage(bitmap, 0, 0);
-    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+    const blob = await new Promise<Blob | null>((resolve) => canvas!.toBlob(resolve, "image/png"));
     if (!blob?.size) throw new Error("图片转 PNG 失败。");
     return new Uint8Array(await blob.arrayBuffer());
   } finally {
+    if (canvas) { canvas.width = 0; canvas.height = 0; }
     bitmap.close();
   }
 }

@@ -48,7 +48,7 @@ export interface PreflightSummary {
 
 const GROUP_ORDER: PreflightGroup[] = ["structure", "width", "dark", "images", "delivery"];
 const SEVERITY_ORDER: Record<PreflightSeverity, number> = { error: 0, warn: 1, info: 2 };
-const IMAGE_EXTENSION = /\.(?:png|jpe?g|gif|webp|svg|bmp|avif)$/i;
+const IMAGE_EXTENSION = /\.(?:png|jpe?g|gif|webp|svg|bmp|avif|tiff?)$/i;
 
 /**
  * Local, deterministic checks before handing an article to the WeChat editor.
@@ -57,7 +57,7 @@ const IMAGE_EXTENSION = /\.(?:png|jpe?g|gif|webp|svg|bmp|avif)$/i;
 export function runPreflight(input: PreflightInput): PreflightReport {
   const issues: PreflightIssue[] = [];
   checkDelivery(input, issues);
-  checkSyntax(input.markdown, issues);
+  checkSyntax(input.markdown, input.images, issues);
   checkCodeAndTables(input.markdown, issues);
   checkLinks(input.markdown, issues);
   checkImages(input.images, issues);
@@ -156,7 +156,7 @@ function checkDelivery(input: PreflightInput, issues: PreflightIssue[]): void {
   }
 }
 
-function checkSyntax(markdown: string, issues: PreflightIssue[]): void {
+function checkSyntax(markdown: string, images: ArticleImage[], issues: PreflightIssue[]): void {
   const ranges = findProtectedRanges(markdown);
   const firstLine = (pattern: RegExp, keep: (match: RegExpExecArray) => boolean = () => true): { count: number; line?: number } => {
     let count = 0;
@@ -214,6 +214,18 @@ function checkSyntax(markdown: string, issues: PreflightIssue[]): void {
     push(issues, { id: "syntax:html-comment-unclosed", group: "structure", severity: "error", title: "HTML 注释没有闭合，其后的正文不会导出", detail: `第 ${unclosedComment} 行的 \`<!--\` 没有对应的 \`-->\`，后面的内容都会被当成注释，预览、复制和存草稿都会缺少这部分。补上 \`-->\` 即可恢复。`, line: unclosedComment, action: "source" });
   }
 
+  const resolvedImageTargets = new Set<string>();
+  for (const image of images) {
+    if (image.kind !== "local" || image.issue) continue;
+    const normalized = image.source.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+    const stem = normalized.replace(/\.[^/.]+$/, "");
+    if (stem) {
+      resolvedImageTargets.add(stem);
+      const base = stem.split("/").pop();
+      if (base) resolvedImageTargets.add(base);
+    }
+  }
+
   let embedded = 0;
   let embeddedLine: number | undefined;
   let links = 0;
@@ -222,7 +234,8 @@ function checkSyntax(markdown: string, issues: PreflightIssue[]): void {
     if (match.index === undefined || isWithinRanges(match.index, ranges)) continue;
     const target = match[2].split("|")[0].split("#")[0].trim();
     if (match[1] === "!") {
-      if (IMAGE_EXTENSION.test(target)) continue;
+      const normalizedTarget = target.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+      if (IMAGE_EXTENSION.test(target) || resolvedImageTargets.has(normalizedTarget)) continue;
       embedded += 1;
       embeddedLine ??= lineNumber(markdown, match.index);
     } else {
@@ -237,7 +250,7 @@ function checkSyntax(markdown: string, issues: PreflightIssue[]): void {
     push(issues, { id: "syntax:wikilink", group: "structure", severity: "warn", title: "双链会原样输出", detail: `共 ${links} 处；微信不支持 Obsidian 双链。建议改成普通文字或链接。`, line: linksLine, action: "source" });
   }
 
-  const blockRef = firstLine(/[ \t]\^[A-Za-z0-9-]+[ \t]*$/gm);
+  const blockRef = firstLine(/[ \t]\^[A-Za-z0-9-]+[ \t\r]*$/gm);
   if (blockRef.count) {
     push(issues, { id: "syntax:blockref", group: "structure", severity: "info", title: "块引用标记会进入正文", detail: `共 ${blockRef.count} 处；\`^block-id\` 不会被移除，请删除或改成普通文字。`, line: blockRef.line, action: "source" });
   }
