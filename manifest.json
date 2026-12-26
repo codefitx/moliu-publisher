@@ -1,7 +1,7 @@
 {
   "id": "moliu-publisher",
   "name": "Moliu Publisher",
-  "version": "0.1.0-beta.17",
+  "version": "0.1.0-beta.18",
   "minAppVersion": "1.15.0",
   "description": "Format Markdown notes for WeChat Official Account with covers, phone preview, pre-publish checks, and optional draft box sync.",
   "author": "老卫工坊",
