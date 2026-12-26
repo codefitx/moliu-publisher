@@ -126,14 +126,15 @@ export class EditorialWorkspaceView extends ItemView {
     }
   }
   handleDelete(path: string): void {
-    if (this.draft.coverPath === path && !this.app.vault.getFileByPath?.(path)) {
+    const stillExists = Boolean(this.app.vault.getFileByPath?.(path));
+    if (this.draft.coverPath === path && !stillExists) {
       this.draft.coverPath = null;
       this.showCover();
       this.preflightStale = true;
       this.updateActions();
       this.schedulePreflight();
     }
-    if (this.articleFile?.path === path) {
+    if (this.articleFile?.path === path && !stillExists) {
       this.cancelScheduledRender(); this.cancelSourceRefresh(); this.cancelPreflight();
       this.refreshVersion++; this.savedVersion++;
       this.loading = false;
@@ -680,7 +681,12 @@ export class EditorialWorkspaceView extends ItemView {
       onClose?.();
       prevOnClose?.();
     };
-    modal.open();
+    try {
+      modal.open();
+    } catch (error) {
+      untrack?.();
+      throw error;
+    }
   }
   private showImagePreview(image: ArticleImage): void {
     openImagePreviewModal(this.app, image, (target) => void this.copyImage(target), this.modalTracker());

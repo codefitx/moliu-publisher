@@ -334,10 +334,17 @@ export async function optimizeImage(bytes: Uint8Array, mime: string, options: Im
       return b.bytes.byteLength < a.bytes.byteLength ? b : a;
     };
 
-    const encodePngAt = async (w: number, h: number, maxColors = 256): Promise<Candidate | null> => {
-      drawResized(bitmap, targetCanvas, context, w, h, false);
+    const encodePngAt = async (
+      w: number,
+      h: number,
+      maxColors = 256,
+      preRenderedRgba?: Uint8ClampedArray | null,
+    ): Promise<Candidate | null> => {
+      if (preRenderedRgba === undefined) {
+        drawResized(bitmap, targetCanvas, context, w, h, false);
+      }
       let best: Candidate | null = null;
-      const rgba = readPixels(context, w, h);
+      const rgba = preRenderedRgba !== undefined ? preRenderedRgba : readPixels(context, w, h);
       if (rgba) {
         try {
           const quantized = encodeQuantizedPng(rgba, w, h, maxColors);
@@ -374,7 +381,7 @@ export async function optimizeImage(bytes: Uint8Array, mime: string, options: Im
     let best: Candidate | null = null;
 
     if (preferPng) {
-      best = await encodePngAt(targetW, targetH);
+      best = await encodePngAt(targetW, targetH, 256, pixels);
       let fullResJpeg: Candidate | null = null;
       // Guard against misclassified opaque photo-PNGs (including when maxBytes is exceeded).
       if (best && !analysis?.hasAlpha && (best.bytes.byteLength > 900 * 1024 || !fitsLimit(best))) {

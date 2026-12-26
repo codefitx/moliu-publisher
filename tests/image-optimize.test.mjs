@@ -287,12 +287,27 @@ test("oversized transparent PNG tries 0.55x PNG before falling back to white-mat
       fillStyle: "",
       getImageData: (_x, _y, w, h) => {
         imageDataCalls += 1;
-        // Return alpha pixel for initial analyzeImagePixels, then throw so encodePngAt uses canvas.toBlob sizes.
+        // Return alpha pixel for initial analyzeImagePixels, then throw during encodeQuantizedPng
+        // (p=3 is untouched by checkerboard and sampleStep=21 neighbor sampling) so encodePngAt uses canvas.toBlob sizes.
         if (imageDataCalls > 1) throw new Error("force canvas png fallback");
         const data = new Uint8ClampedArray(w * h * 4);
         data.fill(255);
         data[3] = 0;
-        return { data };
+        // Seed >256 colors on sampled even columns so analyzeImagePixels exits early (fast Proxy).
+        for (let k = 1; k <= 260; k += 1) {
+          const i = k * 2 * 4;
+          data[i] = k & 0xff;
+          data[i + 1] = (k >> 8) & 0xff;
+        }
+        return {
+          data: new Proxy(data, {
+            get(target, prop) {
+              if (prop === "12") throw new Error("force canvas png fallback");
+              const value = target[prop];
+              return typeof value === "function" ? value.bind(target) : value;
+            },
+          }),
+        };
       },
     }),
     toBlob(resolve, mime) {
@@ -343,4 +358,43 @@ test("oversized opaque PNG reuses full-resolution JPEG candidate without encodin
   assert.equal(res.mime, "image/jpeg");
   assert.equal(res.width, 1400);
   assert.deepEqual(jpegSizes, [1400]);
+});
+
+test("first PNG encode reuses initial resized pixels without duplicate drawImage or getImageData", async () => {
+  let drawCalls = 0;
+  let imageDataCalls = 0;
+  const raw = makePngHeader(2880, 1440, 1500 * 1024);
+  globalThis.createImageBitmap = async () => ({ width: 2880, height: 1440, close() {} });
+  globalThis.createEl = () => {
+    const canvas = { width: 0, height: 0 };
+    return {
+      get width() { return canvas.width; },
+      set width(v) { canvas.width = v; },
+      get height() { return canvas.height; },
+      set height(v) { canvas.height = v; },
+      getContext: () => ({
+        imageSmoothingEnabled: true,
+        imageSmoothingQuality: "high",
+        drawImage() { drawCalls += 1; },
+        clearRect() {},
+        fillRect() {},
+        fillStyle: "",
+        getImageData: (_x, _y, w, h) => {
+          imageDataCalls += 1;
+          const data = new Uint8ClampedArray(w * h * 4);
+          data.fill(255);
+          return { data };
+        },
+      }),
+      toBlob(resolve, mime) {
+        resolve(new Blob([new Uint8Array(800 * 1024)], { type: mime }));
+      },
+    };
+  };
+  const result = await optimizeImage(raw, "image/png", { preset: "wechat-hd" });
+  assert.equal(result.transformed, true);
+  assert.equal(result.mime, "image/png");
+  assert.equal(result.width, 1440);
+  assert.equal(drawCalls, 1);
+  assert.equal(imageDataCalls, 1);
 });

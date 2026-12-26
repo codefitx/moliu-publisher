@@ -29,10 +29,10 @@ export function openImagePreviewModal(
   if (!image.dataUrl) return;
   const modal = new Modal(app);
   const untrack = trackModal?.(modal);
-  const prevOnClose = modal.onClose.bind(modal);
+  const prevOnClose = typeof modal.onClose === "function" ? modal.onClose.bind(modal) : undefined;
   modal.onClose = () => {
     untrack?.();
-    prevOnClose();
+    prevOnClose?.();
   };
   modal.setTitle(`图片 ${image.number}`);
   modal.modalEl.addClass("ml-image-modal");
@@ -40,7 +40,12 @@ export function openImagePreviewModal(
   modal.contentEl.createEl("p", { text: readableImageSource(image) });
   const copy = modal.contentEl.createEl("button", { text: "复制这张图", attr: { type: "button" } });
   copy.addEventListener("click", () => onCopyImage(image));
-  modal.open();
+  try {
+    modal.open();
+  } catch (error) {
+    untrack?.();
+    throw error;
+  }
 }
 
 function imageMetricsText(image: ArticleImage): string {

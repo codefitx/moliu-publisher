@@ -233,12 +233,12 @@ export default class EditorialPublisherPlugin extends Plugin {
     }));
     this.registerEvent(this.app.vault.on("delete", (file) => {
       let changed = false;
-      if (this.drafts[file.path]) {
-        delete this.drafts[file.path];
-        changed = true;
-      }
       // On macOS, a delayed delete event can arrive after a same-path trash+recreate.
       if (!this.app.vault.getFileByPath?.(file.path)) {
+        if (this.drafts[file.path]) {
+          delete this.drafts[file.path];
+          changed = true;
+        }
         for (const draft of Object.values(this.drafts)) {
           if (draft.coverPath === file.path) {
             draft.coverPath = null;
@@ -392,9 +392,13 @@ export default class EditorialPublisherPlugin extends Plugin {
       try {
         applied = await this.loadSettings(seqBefore);
       } catch {
+        this.editorialSettingTab?.markExternalUpdateHandled();
         return;
       }
-      if (!applied || this.unloaded) return;
+      if (!applied || this.unloaded) {
+        if (!this.unloaded) this.editorialSettingTab?.markExternalUpdateHandled();
+        return;
+      }
       this.clearWechatClient();
       this.editorialSettingTab?.refreshIfOpen();
       this.notifySettingsChanged(this.settings.imageOptimization !== prevImageOpt);
@@ -406,12 +410,27 @@ class EditorialSettingTab extends PluginSettingTab {
   constructor(app: App, private publisher: EditorialPublisherPlugin) { super(app, publisher); }
   private saved = true;
   private suppressHostUpdateUntil = 0;
+  private pendingRefresh = false;
+  private focusOutEl: HTMLElement | null = null;
+  private readonly handleFocusOut = (): void => {
+    const el = this.focusOutEl;
+    if (!el || !this.pendingRefresh) return;
+    const flush = (): void => {
+      if (!this.pendingRefresh || !this.saved || !el.isConnected) return;
+      const current = el.ownerDocument?.activeElement ?? null;
+      if (current && typeof el.contains === "function" && el.contains(current)) return;
+      this.forceUpdate();
+    };
+    const win = el.ownerDocument?.defaultView ?? window;
+    win.setTimeout(flush, 0);
+  };
   hasUnsavedChanges(): boolean { return !this.saved; }
   markExternalUpdateHandled(): void {
     this.suppressHostUpdateUntil = Date.now() + 200;
   }
   private forceUpdate(): void {
     this.suppressHostUpdateUntil = 0;
+    this.pendingRefresh = false;
     super.update();
   }
   update(): void {
@@ -422,6 +441,14 @@ class EditorialSettingTab extends PluginSettingTab {
     this.suppressHostUpdateUntil = 0;
     super.update();
   }
+  private ensureFocusOutListener(el: HTMLElement): void {
+    if (this.focusOutEl === el) return;
+    this.focusOutEl?.removeEventListener?.("focusout", this.handleFocusOut);
+    this.focusOutEl = el;
+    if (typeof el.addEventListener === "function") {
+      el.addEventListener("focusout", this.handleFocusOut);
+    }
+  }
   refreshIfOpen(): void {
     // Suppress the unconditional settingTab.update() Obsidian runs right after onExternalSettingsChange().
     this.markExternalUpdateHandled();
@@ -429,7 +456,12 @@ class EditorialSettingTab extends PluginSettingTab {
     const el = this.containerEl;
     if (!el?.isConnected || typeof super.update !== "function") return;
     const active = el.ownerDocument?.activeElement ?? null;
-    if (active && typeof el.contains === "function" && el.contains(active)) return;
+    if (active && typeof el.contains === "function" && el.contains(active)) {
+      this.pendingRefresh = true;
+      this.ensureFocusOutListener(el);
+      return;
+    }
+    this.pendingRefresh = false;
     super.update();
   }
   getControlValue(key: string): unknown { return this.publisher.settings[key as keyof PublisherSettings]; }

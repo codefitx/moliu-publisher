@@ -571,6 +571,16 @@ test('deleting the active note clears preview without error, and deleting cover 
   assert.equal(v.generateButton.textContent, '生成封面');
   assert.equal(v.articleFile, A);
 
+  // Delayed macOS delete while the note still exists must keep preview & draft intact and refresh source.
+  let sourceChanges = 0;
+  const origSourceChanged = v.sourceChanged.bind(v);
+  v.sourceChanged = (path) => { sourceChanges += 1; origSourceChanged(path); };
+  v.app.vault.getFileByPath = (path) => (path === A.path ? A : null);
+  v.handleDelete(A.path);
+  assert.equal(v.articleFile, A);
+  assert.equal(sourceChanges, 1);
+
+  v.app.vault.getFileByPath = () => null;
   v.loading = true;
   v.updateActions();
   assert.equal(v.previewStatusEl.hidden, false);

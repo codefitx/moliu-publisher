@@ -494,9 +494,12 @@ test("onExternalSettingsChange reloads settings atomically, drops deleted drafts
   await h.plugin.onExternalSettingsChange();
   assert.deepEqual(syncCalls, [true, false]);
 
-  // Failed loadData preserves previous valid in-memory state
+  // Failed loadData preserves previous valid in-memory state and suppresses host update()
+  h.plugin.editorialSettingTab.updates = 0;
   h.plugin.loadData = async () => { throw new Error("sync conflict"); };
   await h.plugin.onExternalSettingsChange();
+  h.plugin.settingTab?.update();
+  assert.equal(h.plugin.editorialSettingTab.updates, 0);
   assert.equal(h.plugin.settings.theme, "classic-green");
   assert.equal(h.plugin.drafts["keep.md"].draftMediaId, "M123");
 
@@ -536,7 +539,8 @@ test("onExternalSettingsChange respects writeSeq race, unsaved SettingTab state,
   const syncCalls = [];
   leaf.view.handleExternalSettingsChange = (imageOptChanged) => { syncCalls.push(imageOptChanged); };
 
-  // 1. Overlapping persist() during in-flight loadData() causes stale reload to abort
+  // 1. Overlapping persist() during in-flight loadData() causes stale reload to abort and suppresses host update()
+  h.plugin.editorialSettingTab.updates = 0;
   let resolveLoad;
   h.plugin.loadData = () => new Promise((resolve) => { resolveLoad = resolve; });
   h.plugin.saveData = async () => {};
@@ -546,6 +550,8 @@ test("onExternalSettingsChange respects writeSeq race, unsaved SettingTab state,
   const writeTask = h.plugin.persist();
   resolveLoad({ sidebarInitialized: true, theme: "tutorial-blue", imageOptimization: "compact" });
   await Promise.all([reloadTask, writeTask]);
+  h.plugin.settingTab?.update();
+  assert.equal(h.plugin.editorialSettingTab.updates, 0);
   assert.equal(h.plugin.settings.theme, "classic-green");
   assert.equal(h.plugin.settings.imageOptimization, "wechat-hd");
   assert.deepEqual(syncCalls, []);
@@ -561,13 +567,24 @@ test("onExternalSettingsChange respects writeSeq race, unsaved SettingTab state,
   assert.equal(h.plugin.editorialSettingTab.updates, 0);
   assert.equal(h.plugin.settings.theme, "classic-green");
 
-  // 3. refreshIfOpen skips update() when focus is inside settingTab.containerEl and suppresses host update()
+  // 3. refreshIfOpen defers update() when focus is inside settingTab.containerEl and flushes once focus leaves
   h.plugin.editorialSettingTab.saved = true;
   const focusedEl = {};
+  const otherInnerEl = {};
+  const outsideEl = {};
+  const listeners = new Map();
+  const timers = [];
+  const doc = {
+    activeElement: focusedEl,
+    defaultView: { setTimeout: (fn) => { timers.push(fn); return timers.length; } },
+  };
+  const drainTimers = () => { while (timers.length) timers.shift()(); };
   h.plugin.editorialSettingTab.containerEl = {
     isConnected: true,
-    ownerDocument: { activeElement: focusedEl },
-    contains: (el) => el === focusedEl,
+    ownerDocument: doc,
+    contains: (el) => el === focusedEl || el === otherInnerEl,
+    addEventListener: (event, fn) => { listeners.set(event, fn); },
+    removeEventListener: (event, fn) => { if (listeners.get(event) === fn) listeners.delete(event); },
   };
   h.plugin.editorialSettingTab.updates = 0;
   h.plugin.loadData = async () => ({ sidebarInitialized: true, theme: "tutorial-blue", imageOptimization: "wechat-hd" });
@@ -577,22 +594,41 @@ test("onExternalSettingsChange respects writeSeq race, unsaved SettingTab state,
   assert.equal(h.plugin.settings.theme, "tutorial-blue");
   assert.deepEqual(syncCalls, [false]);
 
+  // Moving focus to another control inside containerEl must NOT flush yet
+  doc.activeElement = otherInnerEl;
+  listeners.get("focusout")?.();
+  drainTimers();
+  assert.equal(h.plugin.editorialSettingTab.updates, 0);
+
+  // Moving focus outside containerEl flushes the deferred update exactly once
+  doc.activeElement = outsideEl;
+  listeners.get("focusout")?.();
+  drainTimers();
+  assert.equal(h.plugin.editorialSettingTab.updates, 1);
+
+  // Subsequent focusout after flush does NOT trigger duplicate updates
+  listeners.get("focusout")?.();
+  drainTimers();
+  assert.equal(h.plugin.editorialSettingTab.updates, 1);
+
   // 4. saveWechatSettings notifies open views immediately so draft button flips
   await h.plugin.saveWechatSettings("wx-2", "gh_2");
   assert.equal(h.plugin.settings.wechatAppId, "wx-2");
   assert.deepEqual(syncCalls, [false, false]);
 });
 
-test("vault delete event preserves coverPath when the same path already exists (delayed FSEvents delete)", async () => {
+test("vault delete event preserves draft and coverPath when the same path already exists (delayed FSEvents delete)", async () => {
   const h = await host({
     data: {
       sidebarInitialized: true,
       drafts: { "post.md": { title: "文章", coverPath: "assets/cover.png" } },
     },
   });
-  h.vault.getFileByPath = (path) => (path === "assets/cover.png" ? { path } : null);
+  h.vault.getFileByPath = (path) => (path === "assets/cover.png" || path === "post.md" ? { path } : null);
   h.vault.trigger("delete", { path: "assets/cover.png" });
   assert.equal(h.plugin.drafts["post.md"].coverPath, "assets/cover.png");
+  h.vault.trigger("delete", { path: "post.md" });
+  assert.equal(h.plugin.drafts["post.md"].title, "文章");
   assert.equal(h.calls.saves, 0);
 
   h.vault.getFileByPath = () => null;
@@ -600,4 +636,9 @@ test("vault delete event preserves coverPath when the same path already exists (
   await settle();
   assert.equal(h.plugin.drafts["post.md"].coverPath, null);
   assert.equal(h.calls.saves, 1);
+
+  h.vault.trigger("delete", { path: "post.md" });
+  await settle();
+  assert.equal(h.plugin.drafts["post.md"], undefined);
+  assert.equal(h.calls.saves, 2);
 });
