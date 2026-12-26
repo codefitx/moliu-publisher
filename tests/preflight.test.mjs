@@ -429,3 +429,24 @@ test("block reference markers on CRLF lines are detected", () => {
   assert.ok(issue);
   assert.equal(issue.line, 1);
 });
+
+test("preflight detail strings omit unmapped body line numbers", () => {
+  const markdown = [
+    "<!-- unclosed",
+    "",
+    "```js",
+    `const s = "${"a".repeat(120)}";`,
+    "```",
+    "",
+    "| a | b | c | d | e |",
+    "| --- | --- | --- | --- | --- |",
+    `| ${"x".repeat(40)} | 2 | 3 | 4 | 5 |`,
+  ].join("\n");
+  const report = runPreflight({ ...base, markdown });
+  for (const id of ["syntax:html-comment-unclosed", "code:long:3", "table:wide:7", "table:long:9"]) {
+    const issue = report.issues.find((item) => item.id === id);
+    assert.ok(issue, `expected issue ${id}`);
+    assert.ok(issue.line > 0);
+    assert.doesNotMatch(issue.detail ?? "", /第\s*\d+\s*行/);
+  }
+});

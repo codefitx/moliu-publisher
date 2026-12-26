@@ -324,9 +324,10 @@ export default class EditorialPublisherPlugin extends Plugin {
     // loaded it in setState, so only refresh when the file differs.
     const active = this.app.workspace.getActiveFile();
     const loaded = view.getState().file;
-    if (existed || (active?.extension === "md" && loaded !== active.path)) {
-      if (view.shouldFollow()) view.setArticleFile(active);
-      if (options.refresh !== false) await view.refresh();
+    const shouldSyncActive = existed || (active?.extension === "md" && loaded !== active.path);
+    if (shouldSyncActive && view.shouldFollow()) view.setArticleFile(active);
+    if (options.refresh !== false && (shouldSyncActive || view.hasPendingRefresh())) {
+      await view.refresh();
     }
     return view;
   }
@@ -446,6 +447,12 @@ class EditorialSettingTab extends PluginSettingTab {
     this.focusOutWin = win;
     this.focusOutTimer = win.setTimeout(flush, 0);
   };
+  hide(): void {
+    this.pendingRefresh = false;
+    this.suppressHostUpdateUntil = 0;
+    this.cancelFocusOutTimer();
+    if (typeof super.hide === "function") super.hide();
+  }
   dispose(): void {
     this.disposed = true;
     this.pendingRefresh = false;

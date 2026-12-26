@@ -398,3 +398,31 @@ test("first PNG encode reuses initial resized pixels without duplicate drawImage
   assert.equal(drawCalls, 1);
   assert.equal(imageDataCalls, 1);
 });
+
+test("JPEG optimization skips redundant pre-draw and pixel readback", async () => {
+  let drawCalls = 0;
+  let imageDataCalls = 0;
+  const raw = makeJpegHeader(2000, 1000, 900 * 1024);
+  globalThis.createImageBitmap = async () => ({ width: 2000, height: 1000, close() {} });
+  globalThis.createEl = () => ({
+    width: 0,
+    height: 0,
+    getContext: () => ({
+      imageSmoothingEnabled: true,
+      imageSmoothingQuality: "high",
+      drawImage() { drawCalls += 1; },
+      clearRect() {},
+      fillRect() {},
+      fillStyle: "",
+      getImageData() { imageDataCalls += 1; return { data: new Uint8ClampedArray(4) }; },
+    }),
+    toBlob(resolve, mime) {
+      resolve(new Blob([new Uint8Array(250 * 1024)], { type: mime }));
+    },
+  });
+  const result = await optimizeImage(raw, "image/jpeg", { preset: "wechat-hd" });
+  assert.equal(result.transformed, true);
+  assert.equal(result.mime, "image/jpeg");
+  assert.equal(drawCalls, 1);
+  assert.equal(imageDataCalls, 0);
+});

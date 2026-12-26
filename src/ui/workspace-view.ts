@@ -116,6 +116,7 @@ export class EditorialWorkspaceView extends ItemView {
   getDisplayText(): string { return "墨流"; }
   getIcon(): string { return MOLIU_ICON; }
   shouldFollow(): boolean { return this.following; }
+  hasPendingRefresh(): boolean { return this.needsRefresh || this.loading; }
   handleRename(oldPath: string, newPath: string): void {
     this.sourceChanged(oldPath); this.sourceChanged(newPath);
     if (this.draft.coverPath === oldPath) { this.draft.coverPath = newPath; this.showCover(); }
@@ -787,6 +788,7 @@ export class EditorialWorkspaceView extends ItemView {
     try {
       const crossExtItems = selected.filter((item) => item.targetPath !== item.oldPath);
       if (crossExtItems.length && typeof this.app.vault.read === "function") {
+        const normalizeEol = (value: string) => value.replace(/\r\n?/g, "\n");
         const checkPaths = new Set<string>();
         for (const item of crossExtItems) {
           if (item.inBody !== false) checkPaths.add(file.path);
@@ -799,7 +801,7 @@ export class EditorialWorkspaceView extends ItemView {
           if (!targetFile) continue;
           try {
             const diskText = await this.app.vault.read(targetFile);
-            if (editorText !== diskText) {
+            if (normalizeEol(editorText) !== normalizeEol(diskText)) {
               new Notice(
                 notePath === file.path
                   ? "当前笔记有未保存的编辑，请先按 Cmd/Ctrl + S 保存后再执行跨格式图片优化。"
@@ -1051,6 +1053,19 @@ export class EditorialWorkspaceView extends ItemView {
       new Notice(`无法打开原文：${this.errorText(error)}`);
     }
   }
+  private async refreshForAction(file: TFile): Promise<boolean> {
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      await this.refresh();
+      if (this.closed || this.articleFile !== file) return false;
+      if (this.article && !this.loading) return true;
+      // A genuine refresh error leaves loading=false, timer=null, needsRefresh=false; do not retry it.
+      if (!this.loading && this.sourceRefreshTimer === null && !this.needsRefresh) return false;
+    }
+    if (!this.closed && this.articleFile === file) {
+      new Notice("笔记正在更新，请稍后再试。");
+    }
+    return false;
+  }
   async sendDraft(): Promise<void> {
     if (this.closed || !this.articleFile || this.drafting || this.preparingDraft) return;
     const appId = (this.plugin.settings.wechatAppId || "").trim();
@@ -1059,19 +1074,21 @@ export class EditorialWorkspaceView extends ItemView {
       new WechatAccountModal(this.app, this.plugin, () => void this.sendDraft()).open();
       return;
     }
+    let apiBaseUrl: string;
     try {
-      normalizeWechatApiBaseUrl(this.plugin.settings.wechatApiBaseUrl);
+      apiBaseUrl = normalizeWechatApiBaseUrl(this.plugin.settings.wechatApiBaseUrl);
     } catch (error) {
       new Notice(this.errorText(error), 8000);
       new WechatAccountModal(this.app, this.plugin, () => void this.sendDraft()).open();
       return;
     }
+    const proxyToken = this.plugin.getWechatProxyToken();
     const file = this.articleFile;
     this.preparingDraft = true;
     this.updateActions();
     try {
-      await this.refresh();
-      if (this.closed || this.articleFile !== file || !this.article || this.loading) return;
+      if (!(await this.refreshForAction(file))) return;
+      if (!this.article) return;
       const article = {
         ...this.article,
         assets: [...this.article.assets],
@@ -1118,12 +1135,12 @@ export class EditorialWorkspaceView extends ItemView {
         coverFile,
         appId,
         accountId: this.plugin.settings.wechatAccountId || "",
-        apiBaseUrl: this.plugin.settings.wechatApiBaseUrl,
+        apiBaseUrl,
       });
       new DraftConfirmModal(
         this.app,
         summary,
-        (createNew) => void this.performDraft({ article, file, draft, coverFile, appId, secret }, createNew),
+        (createNew) => void this.performDraft({ article, file, draft, coverFile, appId, secret, apiBaseUrl, proxyToken }, createNew),
         this.modalTracker(),
       ).open();
     } finally {
@@ -1143,6 +1160,17 @@ export class EditorialWorkspaceView extends ItemView {
         isCurrentFile: () => this.articleFile === job.file,
         getCurrentDraft: () => this.draft,
         onUpdateCurrentDraft: (merged) => { this.draft = merged; },
+        onDraftPersistResult: (saved) => {
+          if (this.closed || this.articleFile !== job.file) return;
+          this.draftSaveFailed = !saved;
+          if (saved) {
+            this.statusEl?.setText("排版已保存");
+            this.statusEl?.setAttribute("title", "本篇排版设置已保存到 Obsidian");
+          } else {
+            this.statusEl?.setText("排版未保存");
+            this.statusEl?.setAttribute("title", "排版保存失败，请重试");
+          }
+        },
       });
     } finally {
       this.drafting = false; this.updateActions();
@@ -1272,14 +1300,15 @@ export class EditorialWorkspaceView extends ItemView {
   }
   async copyArticle(): Promise<void> {
     if (this.closed || this.copying) return;
+    if (!this.articleFile) this.setArticleFile(this.app.workspace.getActiveFile());
     const file = this.articleFile;
     const trigger = this.contentEl.doc?.activeElement;
     this.copying = true; this.updateActions();
     try {
+      if (!file) { await this.refresh(); return; }
       // Never copy an older snapshot when the user pastes and immediately copies.
-      // refresh() already re-renders the current article synchronously before resolving.
-      await this.refresh();
-      if (this.closed || file !== this.articleFile || !this.article || this.loading) return;
+      // refreshForAction() retries if an auto-save event supersedes the in-flight refresh.
+      if (!(await this.refreshForAction(file)) || !this.article) return;
       const summary = imageSummary(this.article.images);
       const uniqueOptimized = new Map<string, ArticleImage>();
       for (const image of this.article.images) {

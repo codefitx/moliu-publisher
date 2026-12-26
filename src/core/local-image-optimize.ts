@@ -225,7 +225,7 @@ export function rewriteImageReference(
   const oldLastDir = oldDir.split("/").filter(Boolean).pop() ?? "";
   const ranges = findProtectedRanges(content);
 
-  const mapPath = (rawTarget: string, isWiki: boolean): string | null => {
+  const mapPath = (rawTarget: string, isWiki: boolean, allowUnresolvedStem = isWiki): string | null => {
     if (!rawTarget || /^(?:https?:|data:|blob:)/i.test(rawTarget)) return null;
     const hashIdx = rawTarget.search(/[?#]/);
     const basePart = hashIdx >= 0 ? rawTarget.slice(0, hashIdx) : rawTarget;
@@ -271,7 +271,7 @@ export function rewriteImageReference(
         ) {
           replaced = `${rawPrefix}${newName}`;
         }
-      } else if (isWiki && decoded === oldStem && newStem !== oldStem) {
+      } else if (isWiki && allowUnresolvedStem && decoded === oldStem && newStem !== oldStem) {
         replaced = newName;
       }
     }
@@ -285,43 +285,44 @@ export function rewriteImageReference(
 
   const edits: { start: number; end: number; replacement: string }[] = [];
 
-  // 1. Wiki embeds: ![[target]] or ![[target|caption]]
-  const wikiPattern = /!\[\[([^\]\n]+)\]\]/g;
+  // 1. Wiki embeds and links: ![[target|caption]] or [[target|caption]]
+  const wikiPattern = /(!?)\[\[([^\]\n]+)\]\]/g;
   for (const match of content.matchAll(wikiPattern)) {
     const start = match.index;
     if (start === undefined || isEscaped(content, start) || isWithinRanges(start, ranges)) continue;
-    const inner = match[1];
+    const isEmbed = match[1] === "!";
+    const inner = match[2];
     const pipe = inner.indexOf("|");
     const targetRaw = pipe >= 0 ? inner.slice(0, pipe) : inner;
     const leadingWs = targetRaw.length - targetRaw.trimStart().length;
     const trimmed = targetRaw.trim();
     if (!trimmed) continue;
-    const nextTarget = mapPath(trimmed, true);
+    const nextTarget = mapPath(trimmed, true, isEmbed);
     if (nextTarget) {
-      const targetStart = start + 3 + leadingWs;
+      const targetStart = start + (isEmbed ? 3 : 2) + leadingWs;
       edits.push({ start: targetStart, end: targetStart + trimmed.length, replacement: nextTarget });
     }
   }
 
-  // 2. Standard inline Markdown images: ![alt](<dest>) or ![alt](dest(1).png "title")
-  for (let i = 0; i < content.length - 4; i += 1) {
-    if (content[i] !== "!" || content[i + 1] !== "[") continue;
-    if (isEscaped(content, i) || isWithinRanges(i, ranges)) continue;
-    const altEnd = scanBalancedBrackets(content, i + 1);
-    if (altEnd === -1) continue;
-    // Skip true wiki embeds `![[...]]`, while allowing bracketed alt text like `![[图1] 架构](a.png)`.
-    if (content[i + 2] === "[" && content[altEnd - 2] === "]" && !content.slice(i + 2, altEnd - 2).includes("]")) {
+  // 2. Standard inline Markdown images and links: ![alt](dest) or [label](dest)
+  for (let i = 0; i < content.length - 3; i += 1) {
+    if (content[i] !== "[") continue;
+    const hasBang = i > 0 && content[i - 1] === "!" && !isEscaped(content, i - 1);
+    if (hasBang ? isWithinRanges(i - 1, ranges) : (isEscaped(content, i) || isWithinRanges(i, ranges))) continue;
+    const labelEnd = scanBalancedBrackets(content, i);
+    if (labelEnd === -1) continue;
+    // Skip true wiki syntax `[[...]]`, while allowing bracketed labels like `![[图1] 架构](a.png)`.
+    if (content[i + 1] === "[" && content[labelEnd - 2] === "]" && !content.slice(i + 1, labelEnd - 2).includes("]")) {
       continue;
     }
-    if (content[altEnd] !== "(") continue;
-    const dest = scanInlineDestination(content, altEnd);
+    if (content[labelEnd] !== "(") continue;
+    const dest = scanInlineDestination(content, labelEnd);
     if (!dest) continue;
     const rawTarget = content.slice(dest.start, dest.end);
-    const nextTarget = mapPath(rawTarget, false);
+    const nextTarget = mapPath(rawTarget, false, false);
     if (nextTarget) {
       edits.push({ start: dest.start, end: dest.end, replacement: nextTarget });
     }
-    i = dest.closeParen;
   }
 
   // 3. Markdown reference link definitions: [id]: <dest> or [id]: dest "title"
@@ -367,25 +368,33 @@ function hasValidExtensionlessWikiEmbed(content: string, oldPath: string, newPat
   const newStemLower = stemOf(newPath).toLowerCase();
   if (oldStemLower !== newStemLower) return false;
   const ranges = findProtectedRanges(content);
-  for (const match of content.matchAll(/!\[\[([^\]\n]+)\]\]/g)) {
+  for (const match of content.matchAll(/(!?)\[\[([^\]\n]+)\]\]/g)) {
     const start = match.index;
     if (start === undefined || isEscaped(content, start) || isWithinRanges(start, ranges)) continue;
-    const rawTarget = match[1].split("|")[0].trim().split(/[?#]/)[0];
+    const rawTarget = match[2].split("|")[0].trim().split(/[?#]/)[0];
     const decodedLower = decodeLink(rawTarget).toLowerCase();
     if (decodedLower === oldStemLower || decodedLower.endsWith(`/${oldStemLower}`)) return true;
   }
   return false;
 }
 
-function uniqueTargetPath(app: App, oldPath: string, targetExt: string, reservedPaths?: Set<string>): string {
+function uniqueTargetPath(
+  app: App,
+  oldPath: string,
+  targetExt: string,
+  reservedPathsLower?: Set<string>,
+  existingPathsLower?: Set<string>,
+): string {
   const desired = normalizeVaultPath(replaceExtension(oldPath, targetExt));
+  const oldNormLower = normalizeVaultPath(oldPath).toLowerCase();
   const exists = (candidate: string): boolean => {
+    const lower = candidate.toLowerCase();
     const inVault = typeof app.vault.getAbstractFileByPath === "function"
       ? Boolean(app.vault.getAbstractFileByPath(candidate))
       : Boolean(app.vault.getFileByPath?.(candidate));
-    return inVault || Boolean(reservedPaths?.has(candidate));
+    return inVault || Boolean(existingPathsLower?.has(lower)) || Boolean(reservedPathsLower?.has(lower));
   };
-  if (desired === normalizeVaultPath(oldPath) && !reservedPaths?.has(desired)) return desired;
+  if (desired.toLowerCase() === oldNormLower && !reservedPathsLower?.has(desired.toLowerCase())) return desired;
   if (!exists(desired)) return desired;
   const dot = desired.lastIndexOf(".");
   const stem = dot >= 0 ? desired.slice(0, dot) : desired;
@@ -436,7 +445,13 @@ export async function planLocalImageOptimization(
 
   const items: LocalImagePlanItem[] = [];
   const failedFiles: LocalImageFailedFile[] = [];
-  const reservedPaths = new Set<string>();
+  const reservedPathsLower = new Set<string>();
+  const existingPathsLower = new Set<string>();
+  if (typeof app.vault.getFiles === "function") {
+    for (const vaultFile of app.vault.getFiles()) {
+      existingPathsLower.add(normalizeVaultPath(vaultFile.path).toLowerCase());
+    }
+  }
   let skippedOptimalCount = 0;
   let skippedUnsupportedCount = 0;
 
@@ -469,8 +484,10 @@ export async function planLocalImageOptimization(
       }
       const targetExt = extensionForMime(result.mime);
       const oldExt = extensionForMime(mime);
-      const targetPath = targetExt === oldExt ? file.path : uniqueTargetPath(app, file.path, targetExt, reservedPaths);
-      reservedPaths.add(normalizeVaultPath(targetPath));
+      const targetPath = targetExt === oldExt
+        ? file.path
+        : uniqueTargetPath(app, file.path, targetExt, reservedPathsLower, existingPathsLower);
+      reservedPathsLower.add(normalizeVaultPath(targetPath).toLowerCase());
 
       const sharedNotePaths: string[] = [];
       if (resolvedLinks) {
@@ -562,7 +579,16 @@ export async function applyLocalImageOptimization(
           try {
             await app.vault.createBinary(item.oldPath, newBuf);
           } catch (createError) {
-            await app.vault.createBinary(item.oldPath, origBuf).catch(() => undefined);
+            let restored = false;
+            try {
+              await app.vault.createBinary(item.oldPath, origBuf);
+              restored = true;
+            } catch {
+              restored = false;
+            }
+            if (restored && hasCoverRef && options.onCoverPathChange) {
+              await options.onCoverPathChange(item.oldPath, item.oldPath, item.otherCoverNotePaths, true).catch(() => undefined);
+            }
             throw createError;
           }
           // Trashing fires Obsidian's vault delete event, which clears draft.coverPath;

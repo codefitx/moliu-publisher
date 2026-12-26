@@ -15,6 +15,8 @@ export interface DraftJob {
   coverFile: TFile;
   appId: string;
   secret: string;
+  apiBaseUrl?: string;
+  proxyToken?: string;
 }
 
 export interface DraftSaveOptions {
@@ -25,6 +27,7 @@ export interface DraftSaveOptions {
   isCurrentFile: () => boolean;
   getCurrentDraft: () => ArticleDraft;
   onUpdateCurrentDraft: (merged: ArticleDraft) => void;
+  onDraftPersistResult?: (saved: boolean) => void;
 }
 
 export function formatDraftError(error: unknown): string {
@@ -61,14 +64,14 @@ export function buildDraftSummary(job: { article: PreparedArticle; draft: Articl
 
 export async function executeDraftSave(options: DraftSaveOptions): Promise<void> {
   const { app, plugin, job, createNew, isCurrentFile, getCurrentDraft, onUpdateCurrentDraft } = options;
-  const { article, file, draft, coverFile, appId, secret } = job;
+  const { article, file, draft, coverFile, appId, secret, apiBaseUrl, proxyToken } = job;
   const notice = new Notice("正在准备草稿…", 0);
   const progress = (message: string) => notice.setMessage(message);
   try {
     const coverBytes = await app.vault.readBinary(coverFile);
     const coverMime = imageMime(coverFile.path) || "";
     if (!coverMime) throw new Error("封面格式不支持，请使用 PNG、JPEG 或 WebP。");
-    const client = plugin.getWechatClient(appId, secret);
+    const client = plugin.getWechatClient(appId, secret, apiBaseUrl, proxyToken);
     const prepared = await prepareDraft({
       title: draft.title || article.title,
       author: draft.author,
@@ -132,6 +135,7 @@ export async function executeDraftSave(options: DraftSaveOptions): Promise<void>
     let savedLocally = true;
     try { await plugin.saveArticleDraft(file.path, merged); }
     catch { savedLocally = false; }
+    if (isCurrentFile()) options.onDraftPersistResult?.(savedLocally);
     new Notice(savedLocally
       ? `草稿已${created ? "保存" : "更新"}${isCurrentFile() ? "" : `到「${file.basename}」`}。${imageNotes ? `${imageNotes}。` : ""}${readbackNote}。请到公众号后台检查正文，再保存重开、生成预览二维码；尚未群发。`
       : "草稿已在微信创建，但本地记录 media_id 失败；请先到后台确认，避免重复创建。", 12000);

@@ -217,7 +217,7 @@ function checkSyntax(markdown: string, images: ArticleImage[], issues: Preflight
   }
   const unclosedComment = unclosedCommentLine(markdown, ranges);
   if (unclosedComment !== undefined) {
-    push(issues, { id: "syntax:html-comment-unclosed", group: "structure", severity: "error", title: "HTML 注释没有闭合，其后的正文不会导出", detail: `第 ${unclosedComment} 行的 \`<!--\` 没有对应的 \`-->\`，后面的内容都会被当成注释，预览、复制和存草稿都会缺少这部分。补上 \`-->\` 即可恢复。`, line: unclosedComment, action: "source" });
+    push(issues, { id: "syntax:html-comment-unclosed", group: "structure", severity: "error", title: "HTML 注释没有闭合，其后的正文不会导出", detail: "这里的 `<!--` 没有对应的 `-->`，后面的内容都会被当成注释，预览、复制和存草稿都会缺少这部分。补上 `-->` 即可恢复。", line: unclosedComment, action: "source" });
   }
 
   const resolvedWikiTargets = new Set<string>();
@@ -295,7 +295,7 @@ function checkCodeAndTables(markdown: string, issues: PreflightIssue[]): void {
       const closing = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
       if (closing && closing[1][0] === fence.char && closing[1].length >= fence.length) {
         if (longLines.length && !fence.mermaid) {
-          push(issues, { id: `code:long:${fence.start}`, group: "structure", severity: "info", title: `代码块有 ${longLines.length} 行超过 100 字符`, detail: `从第 ${longLines[0]} 行开始。手机端会折行，建议拆成短行。`, line: longLines[0], action: "source" });
+          push(issues, { id: `code:long:${fence.start}`, group: "structure", severity: "info", title: `代码块有 ${longLines.length} 行超过 100 字符`, detail: "手机端会折行，建议把超长代码行拆短。", line: longLines[0], action: "source" });
         }
         fence = null;
         longLines = [];
@@ -319,7 +319,7 @@ function checkCodeAndTables(markdown: string, issues: PreflightIssue[]): void {
     if (!separator || !/^\s*\|?\s*:?-{3,}/.test(separator)) continue;
     const columns = tableColumns(line);
     if (columns > 4) {
-      push(issues, { id: `table:wide:${index + 1}`, group: "structure", severity: "warn", title: `表格有 ${columns} 列，手机端可能拥挤`, detail: `第 ${index + 1} 行。可以考虑拆表、减少列，或把表格转成图片。`, line: index + 1, action: "source" });
+      push(issues, { id: `table:wide:${index + 1}`, group: "structure", severity: "warn", title: `表格有 ${columns} 列，手机端可能拥挤`, detail: "可以考虑拆表、减少列，或把表格转成图片。", line: index + 1, action: "source" });
     }
     let longTokenLine: number | undefined;
     const hasLongToken = (row: string) => row.trim().replace(/^\|/, "").replace(/\|$/, "").split("|")
@@ -331,11 +331,11 @@ function checkCodeAndTables(markdown: string, issues: PreflightIssue[]): void {
       if (hasLongToken(row)) longTokenLine = rowIndex + 1;
     }
     if (longTokenLine !== undefined) {
-      push(issues, { id: `table:long:${longTokenLine}`, group: "structure", severity: "info", title: "表格里有很长的连续英文", detail: `第 ${longTokenLine} 行。长单词可能把相邻列挤窄，建议加空格或拆行。`, line: longTokenLine, action: "source" });
+      push(issues, { id: `table:long:${longTokenLine}`, group: "structure", severity: "info", title: "表格里有很长的连续英文", detail: "长单词可能把相邻列挤窄，建议加空格或拆行。", line: longTokenLine, action: "source" });
     }
   }
   if (fence && longLines.length && !fence.mermaid) {
-    push(issues, { id: `code:long:${fence.start}`, group: "structure", severity: "info", title: `代码块有 ${longLines.length} 行超过 100 字符`, detail: `从第 ${longLines[0]} 行开始。手机端会折行，建议拆成短行。`, line: longLines[0], action: "source" });
+    push(issues, { id: `code:long:${fence.start}`, group: "structure", severity: "info", title: `代码块有 ${longLines.length} 行超过 100 字符`, detail: "手机端会折行，建议把超长代码行拆短。", line: longLines[0], action: "source" });
   }
 }
 

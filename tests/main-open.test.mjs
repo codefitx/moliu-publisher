@@ -659,6 +659,62 @@ test("onExternalSettingsChange respects writeSeq race, unsaved SettingTab state,
   assert.equal(h.plugin.editorialSettingTab, null);
 });
 
+test("EditorialSettingTab.hide clears pendingRefresh and cancels pending focusout timer", async () => {
+  const h = await host({
+    data: { sidebarInitialized: true, theme: "editorial", imageOptimization: "wechat-hd" },
+  });
+  const focusedEl = {};
+  const outsideEl = {};
+  const listeners = new Map();
+  const timers = new Map();
+  let timerId = 0;
+  const doc = {
+    activeElement: focusedEl,
+    defaultView: {
+      setTimeout: (fn) => { const id = ++timerId; timers.set(id, fn); return id; },
+      clearTimeout: (id) => { timers.delete(id); },
+    },
+  };
+  h.plugin.editorialSettingTab.containerEl = {
+    isConnected: true,
+    ownerDocument: doc,
+    contains: (el) => el === focusedEl,
+    addEventListener: (event, fn) => { listeners.set(event, fn); },
+    removeEventListener: (event, fn) => { if (listeners.get(event) === fn) listeners.delete(event); },
+  };
+  h.plugin.editorialSettingTab.updates = 0;
+  h.plugin.loadData = async () => ({ sidebarInitialized: true, theme: "tutorial-blue", imageOptimization: "wechat-hd" });
+  await h.plugin.onExternalSettingsChange();
+  listeners.get("focusout")?.();
+  assert.equal(timers.size, 1);
+
+  // Switching tabs / closing settings calls hide() without firing focusout
+  h.plugin.editorialSettingTab.hide();
+  assert.equal(timers.size, 0);
+  doc.activeElement = outsideEl;
+  listeners.get("focusout")?.();
+  for (const fn of [...timers.values()]) fn();
+  assert.equal(h.plugin.editorialSettingTab.updates, 0);
+});
+
+test("openWorkbench refreshes a newly opened leaf when hasPendingRefresh is true", async () => {
+  const h = await host();
+  const origRight = h.workspace.getRightLeaf.bind(h.workspace);
+  h.workspace.getRightLeaf = (split) => {
+    const leaf = origRight(split);
+    const origSetViewState = leaf.setViewState.bind(leaf);
+    leaf.setViewState = async (state) => {
+      await origSetViewState(state);
+      leaf.view.needsRefresh = true;
+    };
+    return leaf;
+  };
+  await h.command("open-sidebar").callback();
+  await settle();
+  const [leaf] = h.workspace.leaves;
+  assert.equal(leaf.view.refreshes, 1);
+});
+
 test("vault delete event preserves draft and coverPath when the same path already exists (delayed FSEvents delete)", async () => {
   const h = await host({
     data: {

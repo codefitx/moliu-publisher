@@ -33,6 +33,7 @@ const result = await build({
         export const slugify = value => "test-slug";
         export const svgToPng = async (svg, width, height) => {
           globalThis.__moliuSvgDimensions?.push({ width, height });
+          if (globalThis.__moliuSvgToPng) return globalThis.__moliuSvgToPng(svg, width, height);
           return new Uint8Array([1, 2, 3]).buffer;
         };
       ` };
@@ -392,6 +393,37 @@ test('Mermaid and SVG assets honor imageOptimization preset instead of hardcodin
   } finally {
     globalThis.createImageBitmap = prevBitmap;
     globalThis.createEl = prevCreateEl;
+    if (prevParser === undefined) delete globalThis.DOMParser;
+    else globalThis.DOMParser = prevParser;
+  }
+});
+
+test("local SVG with imageOptimization off reports actual raster PNG dimensions", async () => {
+  const prevSvgToPng = globalThis.__moliuSvgToPng;
+  const prevParser = globalThis.DOMParser;
+  globalThis.__moliuSvgToPng = async () => {
+    const png = new Uint8Array(24);
+    png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    const v = new DataView(png.buffer);
+    v.setUint32(8, 13, false);
+    png.set([0x49, 0x48, 0x44, 0x52], 12);
+    v.setUint32(16, 1600, false);
+    v.setUint32(20, 1200, false);
+    return png.buffer;
+  };
+  globalThis.DOMParser = class {
+    parseFromString() {
+      return { documentElement: { getAttribute: (name) => (name === "viewBox" ? "0 0 800 600" : null) } };
+    }
+  };
+  try {
+    const prepared = await prepareAssets(app(), note, "![[icon.svg]]\n", { imageOptimization: "off" });
+    assert.equal(prepared.images[0].width, 1600);
+    assert.equal(prepared.images[0].height, 1200);
+    assert.equal(prepared.images[0].originalWidth, 1600);
+    assert.equal(prepared.images[0].originalHeight, 1200);
+  } finally {
+    globalThis.__moliuSvgToPng = prevSvgToPng;
     if (prevParser === undefined) delete globalThis.DOMParser;
     else globalThis.DOMParser = prevParser;
   }

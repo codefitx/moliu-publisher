@@ -111,14 +111,19 @@ async function svgToEncodedAsset(app: App, file: TFile, preset: ImageOptimizatio
     const svg = await app.vault.cachedRead(file);
     const { width, height } = diagramDimensions(svg);
     const png = new Uint8Array(await svgToPng(svg, width, height));
+    const rasterDims = readImageDimensions(png, "image/png");
+    const rasterWidth = rasterDims?.width ?? width;
+    const rasterHeight = rasterDims?.height ?? height;
     if (preset === "off") {
       return {
         dataUrl: `data:image/png;base64,${bytesToBase64(png)}`,
         size: 0,
         originalBytes: png.byteLength,
         optimizedBytes: png.byteLength,
-        width,
-        height,
+        width: rasterWidth,
+        height: rasterHeight,
+        originalWidth: rasterWidth,
+        originalHeight: rasterHeight,
         optimized: false,
       };
     }
@@ -128,10 +133,10 @@ async function svgToEncodedAsset(app: App, file: TFile, preset: ImageOptimizatio
       size: 0,
       originalBytes: result.originalBytes,
       optimizedBytes: result.optimizedBytes,
-      width: result.width ?? width,
-      height: result.height ?? height,
-      originalWidth: result.originalWidth ?? width,
-      originalHeight: result.originalHeight ?? height,
+      width: result.width ?? rasterWidth,
+      height: result.height ?? rasterHeight,
+      originalWidth: result.originalWidth ?? rasterWidth,
+      originalHeight: result.originalHeight ?? rasterHeight,
       optimized: result.transformed,
     };
   } catch (error) {

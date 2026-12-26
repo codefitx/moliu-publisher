@@ -554,3 +554,156 @@ test("applyLocalImageOptimization rewrites shared notes, aborts if no reference 
   assert.equal(store.has(oldImg.path), false);
   assert.equal(store.has(newPath), true);
 });
+
+test("same-extension trash rollback rebinds cover path only when original file restoration succeeds", async () => {
+  const note = new TFile("posts/a.md");
+  const coverImg = new TFile("posts/assets/cover.png");
+  const makeItem = () => ({
+    file: coverImg,
+    oldPath: coverImg.path,
+    targetPath: coverImg.path,
+    isCover: true,
+    inBody: false,
+    otherCoverNotePaths: ["posts/b.md"],
+    originalMime: "image/png",
+    targetMime: "image/png",
+    originalBytes: 200,
+    optimizedBytes: 100,
+    originalData: new Uint8Array([1, 2]),
+    optimizedData: new Uint8Array([3, 4]),
+    savedBytes: 100,
+    savedPercent: 50,
+  });
+
+  // Case 1: newBuf fails, origBuf succeeds -> onCoverPathChange(..., true) is called
+  const calls1 = [];
+  let attempt1 = 0;
+  const app1 = {
+    fileManager: { trashFile: async () => {} },
+    vault: {
+      createBinary: async () => {
+        attempt1 += 1;
+        if (attempt1 === 1) throw new Error("write new failed");
+      },
+    },
+  };
+  const res1 = await applyLocalImageOptimization(app1, note, [makeItem()], {
+    moveOriginalToTrash: true,
+    onCoverPathChange: async (o, n, others, rollback) => { calls1.push([o, n, others, rollback]); },
+  });
+  assert.equal(res1.failed, 1);
+  assert.deepEqual(calls1, [[coverImg.path, coverImg.path, ["posts/b.md"], true]]);
+
+  // Case 2: both newBuf and origBuf fail -> do NOT rebind cover
+  const calls2 = [];
+  const app2 = {
+    fileManager: { trashFile: async () => {} },
+    vault: {
+      createBinary: async () => { throw new Error("disk full"); },
+    },
+  };
+  const res2 = await applyLocalImageOptimization(app2, note, [makeItem()], {
+    moveOriginalToTrash: true,
+    onCoverPathChange: async (o, n, others, rollback) => { calls2.push([o, n, others, rollback]); },
+  });
+  assert.equal(res2.failed, 1);
+  assert.deepEqual(calls2, []);
+});
+
+test("planLocalImageOptimization avoids case-insensitive target path collisions", async () => {
+  const note = new TFile("posts/a.md");
+  const photoUpper = new TFile("posts/assets/Photo.png");
+  const photoLower = new TFile("posts/assets/photo.webp");
+  const existingJpg = new TFile("posts/assets/photo.JPG");
+  const files = new Map([
+    [photoUpper.path, photoUpper],
+    [photoLower.path, photoLower],
+    [existingJpg.path, existingJpg],
+  ]);
+  const bigBuf = new Uint8Array(600 * 1024);
+  const app = {
+    vault: {
+      getFileByPath: (p) => files.get(p) ?? null,
+      getAbstractFileByPath: (p) => files.get(p) ?? null,
+      getFiles: () => [...files.values()],
+      readBinary: async () => bigBuf.buffer,
+    },
+    metadataCache: {
+      getFirstLinkpathDest: (link) => {
+        if (link === "assets/Photo.png") return photoUpper;
+        if (link === "assets/photo.webp") return photoLower;
+        return null;
+      },
+    },
+  };
+  const prevBitmap = globalThis.createImageBitmap;
+  const prevCreateEl = globalThis.createEl;
+  globalThis.createImageBitmap = async () => ({ width: 1600, height: 1000, close() {} });
+  globalThis.createEl = () => ({
+    width: 0,
+    height: 0,
+    getContext: () => ({
+      imageSmoothingEnabled: true,
+      imageSmoothingQuality: "high",
+      drawImage() {},
+      clearRect() {},
+      fillRect() {},
+      fillStyle: "",
+    }),
+    toBlob(resolve, mime) {
+      resolve(new Blob([new Uint8Array(80 * 1024)], { type: mime }));
+    },
+  });
+  try {
+    const plan = await planLocalImageOptimization(
+      app,
+      note,
+      "![](assets/Photo.png)\n![](assets/photo.webp)\n",
+      { coverPath: null },
+      "wechat-hd",
+    );
+    assert.equal(plan.items.length, 2);
+    const targetsLower = plan.items.map((item) => item.targetPath.toLowerCase());
+    assert.equal(targetsLower.includes("posts/assets/photo.jpg"), false);
+    assert.equal(new Set(targetsLower).size, 2);
+  } finally {
+    globalThis.createImageBitmap = prevBitmap;
+    globalThis.createEl = prevCreateEl;
+  }
+});
+
+test("rewriteImageReference updates non-embed image links and nested image-in-link while sparing plain note stems", () => {
+  const input = [
+    "[[photo.png]]",
+    "[原图](assets/photo.png)",
+    "[![alt](assets/photo.png)](assets/photo.png)",
+    "[[photo]]",
+  ].join("\n");
+  const withoutResolver = rewriteImageReference(input, "assets/photo.png", "assets/photo.jpg");
+  assert.equal(withoutResolver, [
+    "[[photo.jpg]]",
+    "[原图](assets/photo.jpg)",
+    "[![alt](assets/photo.jpg)](assets/photo.jpg)",
+    "[[photo]]",
+  ].join("\n"));
+
+  const withResolver = rewriteImageReference(input, "assets/photo.png", "assets/photo.jpg", {
+    resolveLink: (link) => (link === "photo.png" || link === "assets/photo.png" || link === "photo" ? "assets/photo.png" : null),
+  });
+  assert.equal(withResolver, [
+    "[[photo.jpg]]",
+    "[原图](assets/photo.jpg)",
+    "[![alt](assets/photo.jpg)](assets/photo.jpg)",
+    "[[photo]]",
+  ].join("\n"));
+
+  const withRenamedStem = rewriteImageReference(input, "assets/photo.png", "assets/photo-opt.jpg", {
+    resolveLink: (link) => (link === "photo.png" || link === "assets/photo.png" || link === "photo" ? "assets/photo.png" : null),
+  });
+  assert.equal(withRenamedStem, [
+    "[[photo-opt.jpg]]",
+    "[原图](assets/photo-opt.jpg)",
+    "[![alt](assets/photo-opt.jpg)](assets/photo-opt.jpg)",
+    "[[photo-opt.jpg]]",
+  ].join("\n"));
+});

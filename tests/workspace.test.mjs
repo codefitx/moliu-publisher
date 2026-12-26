@@ -31,7 +31,7 @@ const result = await build({
         hide() { this.hidden = true; }
         setMessage(message) { this.message = message; }
       }
-      export class Modal { open() { globalThis.__moliuModalOpens = (globalThis.__moliuModalOpens || 0) + 1; } close() {} }
+      export class Modal { open() { globalThis.__moliuModalOpens = (globalThis.__moliuModalOpens || 0) + 1; globalThis.__moliuLastModal = this; } close() {} }
       export class Setting {
         setName() { return this; } setDesc() { return this; } addText() { return this; }
         addButton() { return this; } addToggle() { return this; }
@@ -62,6 +62,7 @@ const cover = { path: "cover.png" };
 function plugin() {
   return { settings: { accountName: "Test", authorName: "Default", defaultLabel: "Label", theme: "editorial", showTitle: true, footerEnabled: false, footerText: "" }, drafts: {},
     getDraft(path) { return this.drafts[path] || { title: "", titleEdited: false, author: "Default", account: "Test", label: "Label", number: "", theme: "editorial", showTitle: true, showAccount: false, bodySignature: "", footerEnabled: false, footerText: "", coverTitle: "", coverEdited: false, coverPath: null, legacyDecorations: false }; },
+    getWechatProxyToken() { return ""; },
     async saveArticleDraft(path, draft) { this.drafts[path] = { ...draft }; }
   };
 }
@@ -1103,4 +1104,136 @@ test('hidden external sync marks preflightStale and onClose clears pendingExtern
   await v.onClose();
   assert.equal(v.pendingExternalSync, null);
   assert.equal(v.optimizeModalOpen, false);
+});
+
+test('copyArticle retries when vault modify supersedes refresh, but aborts on genuine error', async () => {
+  const p = plugin();
+  const v = view(p);
+  v.setArticleFile(A);
+  let calls = 0;
+  globalThis.__moliuPrepare = async (_app, _settings, { file }) => {
+    calls += 1;
+    if (calls === 1) {
+      v.app.vault.trigger('modify', A);
+    }
+    return prepared(file);
+  };
+  await v.copyArticle();
+  assert.equal(calls, 2);
+  assert.deepEqual(v.copied, ['a:a.md']);
+
+  // Genuine refresh error aborts after a single attempt without retrying
+  v.copied = [];
+  calls = 0;
+  globalThis.__moliuPrepare = async () => {
+    calls += 1;
+    throw new Error('disk failure');
+  };
+  await v.copyArticle();
+  assert.equal(calls, 1);
+  assert.deepEqual(v.copied, []);
+});
+
+test('applyLocalOptimization allows cross-extension optimization on saved CRLF notes', async () => {
+  globalThis.__moliuWorkspaceNotices = [];
+  globalThis.__moliuPrepare = async (_app, _settings, { file, content }) => ({ ...prepared(file), markdown: content });
+  const p = plugin();
+  const v = view(p);
+  v.setArticleFile(A);
+  v.app.workspace.getLeavesOfType = () => [{ view: { file: A, editor: { getValue: () => 'line 1\n![img](a.png)\nline 2' } } }];
+  v.app.vault.read = async () => 'line 1\r\n![img](a.png)\r\nline 2';
+  v.app.vault.cachedRead = async () => 'line 1\r\n![img](a.jpg)\r\nline 2';
+  v.app.vault.process = async (_file, fn) => fn('line 1\r\n![img](a.png)\r\nline 2');
+  let created = 0;
+  v.app.vault.createBinary = async () => { created += 1; };
+  v.app.fileManager = { trashFile: async () => {} };
+
+  await v.applyLocalOptimization(A, [{
+    file: { path: 'a.png', name: 'a.png' },
+    oldPath: 'a.png',
+    targetPath: 'a.jpg',
+    isCover: false,
+    inBody: true,
+    originalMime: 'image/png',
+    targetMime: 'image/jpeg',
+    originalBytes: 200,
+    optimizedBytes: 80,
+    originalData: new Uint8Array([1]),
+    optimizedData: new Uint8Array([2]),
+    savedBytes: 120,
+    savedPercent: 60,
+  }], true);
+
+  assert.equal(created, 1);
+  assert.ok(!globalThis.__moliuWorkspaceNotices.some((msg) => /未保存/.test(msg)));
+});
+
+test('sendDraft snapshots apiBaseUrl and proxyToken and performDraft clears draftSaveFailed on save', async () => {
+  globalThis.__moliuPrepare = async (_app, _settings, { file }) => ({ ...prepared(file), html: '<section><p>正文</p></section>' });
+  const p = plugin();
+  p.settings.wechatAppId = 'wx-demo';
+  p.settings.wechatAccountId = 'gh_demo';
+  p.settings.wechatApiBaseUrl = 'https://proxy-a.example.com/wx';
+  p.getWechatSecret = () => 'sec-demo';
+  let currentProxyToken = 'token-a';
+  p.getWechatProxyToken = () => currentProxyToken;
+  const clientCalls = [];
+  p.getWechatClient = (appId, secret, apiBaseUrl, proxyToken) => {
+    clientCalls.push({ appId, secret, apiBaseUrl, proxyToken });
+    return {
+      async uploadCover() { return 'COVER_1'; },
+      async createDraft() { return 'DRAFT_1'; },
+      async getDraft() { return { title: 'a', thumbMediaId: 'COVER_1', updateTime: 1 }; },
+    };
+  };
+  p.getWechatCoverMediaId = () => '';
+  p.cacheWechatCoverMedia = () => {};
+  p.persist = async () => {};
+
+  const v = view(p);
+  v.app.vault.readBinary = async () => new Uint8Array([1, 2, 3]).buffer;
+  v.statusEl = { setText(t) { this.text = t; }, setAttribute(k, val) { this[k] = val; } };
+  v.setArticleFile(A);
+  v.draft.coverPath = cover.path;
+  v.draftSaveFailed = true;
+
+  let capturedJob = null;
+  v.performDraft = async (job) => { capturedJob = job; };
+  globalThis.__moliuLastModal = null;
+  await v.sendDraft();
+  assert.ok(globalThis.__moliuLastModal, 'expected DraftConfirmModal to open');
+  globalThis.__moliuLastModal.onConfirm(true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(capturedJob);
+  assert.equal(capturedJob.apiBaseUrl, 'https://proxy-a.example.com/wx');
+  assert.equal(capturedJob.proxyToken, 'token-a');
+
+  // Mutate live settings after sendDraft() opened the confirm modal
+  p.settings.wechatApiBaseUrl = 'https://proxy-b.example.com/wx';
+  currentProxyToken = 'token-b';
+
+  // Execute the real performDraft() path with the snapshotted job
+  delete v.performDraft;
+  const dom = new JSDOM('<!doctype html><html><body></body></html>');
+  const prevDOMParser = globalThis.DOMParser;
+  const prevWindow = globalThis.window;
+  globalThis.DOMParser = dom.window.DOMParser;
+  globalThis.window = dom.window;
+  try {
+    await v.performDraft(capturedJob, true);
+  } finally {
+    if (prevDOMParser === undefined) delete globalThis.DOMParser;
+    else globalThis.DOMParser = prevDOMParser;
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+    dom.window.close();
+  }
+  assert.deepEqual(clientCalls, [{
+    appId: 'wx-demo',
+    secret: 'sec-demo',
+    apiBaseUrl: 'https://proxy-a.example.com/wx',
+    proxyToken: 'token-a',
+  }]);
+  assert.equal(v.draftSaveFailed, false);
+  assert.equal(v.statusEl.text, '排版已保存');
 });

@@ -320,12 +320,15 @@ export async function optimizeImage(bytes: Uint8Array, mime: string, options: Im
     }
 
     // Content-aware path ("wechat-hd" / "compact").
-    drawResized(bitmap, targetCanvas, context, targetW, targetH, false);
-    const pixels = readPixels(context, targetW, targetH);
-    const analysis = pixels ? analyzeImagePixels(pixels, targetW, targetH) : null;
-    const preferPng = sourceMime === "image/jpeg"
-      ? false
-      : Boolean(analysis ? (analysis.hasAlpha || analysis.isGraphic) : true);
+    let pixels: Uint8ClampedArray | null = null;
+    let analysis: ReturnType<typeof analyzeImagePixels> | null = null;
+    let preferPng = false;
+    if (sourceMime !== "image/jpeg") {
+      drawResized(bitmap, targetCanvas, context, targetW, targetH, false);
+      pixels = readPixels(context, targetW, targetH);
+      analysis = pixels ? analyzeImagePixels(pixels, targetW, targetH) : null;
+      preferPng = Boolean(analysis ? (analysis.hasAlpha || analysis.isGraphic) : true);
+    }
 
     const fitsLimit = (candidate: Candidate): boolean => maxBytes === undefined || candidate.bytes.byteLength < maxBytes;
     const pickSmaller = (a: Candidate | null, b: Candidate | null): Candidate | null => {
