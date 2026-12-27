@@ -1072,6 +1072,10 @@ export class EditorialWorkspaceView extends ItemView {
   }
   async sendDraft(): Promise<void> {
     if (this.closed || !this.articleFile || this.drafting || this.preparingDraft) return;
+    if (this.busy) {
+      new Notice("当前正在处理图片或封面，请稍候。");
+      return;
+    }
     const appId = (this.plugin.settings.wechatAppId || "").trim();
     const secret = this.plugin.getWechatSecret();
     if (!appId || !secret) {
@@ -1321,6 +1325,10 @@ export class EditorialWorkspaceView extends ItemView {
   }
   async copyArticle(): Promise<void> {
     if (this.closed || this.copying) return;
+    if (this.busy) {
+      new Notice("当前正在处理图片或封面，请稍候。");
+      return;
+    }
     if (!this.articleFile) this.setArticleFile(this.app.workspace.getActiveFile());
     const file = this.articleFile;
     const trigger = this.contentEl.doc?.activeElement;

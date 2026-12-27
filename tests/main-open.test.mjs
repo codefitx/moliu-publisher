@@ -768,4 +768,63 @@ test("saveWechatSettings resets EditorialSettingTab.saved, does not suppress nex
   assert.equal(h.plugin.settings.wechatAppId, "wx-2");
   assert.equal(h.plugin.settings.wechatAccountId, "gh_2");
   assert.equal(h.plugin.settings.wechatApiBaseUrl, "");
+
+  // Persist failure while saving or clearing secrets leaves SecretStorage untouched.
+  const secrets = new Map([
+    ["moliu-wechat-app-secret", "sec-old"],
+    ["moliu-wechat-proxy-token", "tok-old"],
+  ]);
+  h.plugin.app.secretStorage = {
+    getSecret: (id) => secrets.get(id) ?? null,
+    setSecret: (id, value) => { secrets.set(id, value); },
+  };
+  await assert.rejects(
+    () => h.plugin.saveWechatSettings("wx-new", "gh_new", "sec-new", { apiBaseUrl: "https://new.example.com/wx", proxyToken: "tok-new" }),
+    /disk full/,
+  );
+  assert.equal(secrets.get("moliu-wechat-app-secret"), "sec-old");
+  assert.equal(secrets.get("moliu-wechat-proxy-token"), "tok-old");
+  assert.equal(h.plugin.settings.wechatAppId, "wx-2");
+  await assert.rejects(
+    () => h.plugin.saveWechatSettings("wx-2", "gh_2", "", { proxyToken: "" }),
+    /disk full/,
+  );
+  assert.equal(secrets.get("moliu-wechat-app-secret"), "sec-old");
+  assert.equal(secrets.get("moliu-wechat-proxy-token"), "tok-old");
+
+  // setSecret failure on proxyToken restores previous appSecret and rolls back WeChat settings.
+  h.plugin.saveData = async () => {};
+  h.plugin.app.secretStorage = {
+    getSecret: (id) => secrets.get(id) ?? null,
+    setSecret: (id, value) => {
+      if (id === "moliu-wechat-proxy-token" && value === "tok-fail") throw new Error("keychain locked");
+      secrets.set(id, value);
+    },
+  };
+  await assert.rejects(
+    () => h.plugin.saveWechatSettings("wx-3", "gh_3", "sec-3", { apiBaseUrl: "https://three.example.com/wx", proxyToken: "tok-fail" }),
+    /keychain locked/,
+  );
+  assert.equal(secrets.get("moliu-wechat-app-secret"), "sec-old");
+  assert.equal(secrets.get("moliu-wechat-proxy-token"), "tok-old");
+  assert.equal(h.plugin.settings.wechatAppId, "wx-2");
+  assert.equal(h.plugin.settings.wechatAccountId, "gh_2");
+  assert.equal(h.plugin.settings.wechatApiBaseUrl, "");
+});
+
+test("openWorkbench detaches newly created leaf when setViewState fails", async () => {
+  const h = await host();
+  let createdLeaf = null;
+  const origRight = h.workspace.getRightLeaf.bind(h.workspace);
+  h.workspace.getRightLeaf = (split) => {
+    const leaf = origRight(split);
+    createdLeaf = leaf;
+    leaf.setViewState = async () => { throw new Error("view init boom"); };
+    return leaf;
+  };
+  await h.command("open-sidebar").callback();
+  await settle();
+  assert.ok(createdLeaf);
+  assert.equal(createdLeaf.detached, true);
+  assert.equal(h.workspace.leaves.length, 0);
 });

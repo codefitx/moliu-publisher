@@ -1327,6 +1327,29 @@ test('preflightInput clears bodyTitleRepeated when title is blank', () => {
   assert.equal(inputWithTitle.bodyTitleRepeated, true);
 });
 
+test('copyArticle and sendDraft refuse to run while busy', async () => {
+  globalThis.__moliuWorkspaceNotices = [];
+  globalThis.__moliuModalOpens = 0;
+  let refreshes = 0;
+  globalThis.__moliuPrepare = async (_app, _settings, { file }) => {
+    refreshes += 1;
+    return prepared(file);
+  };
+  const p = plugin();
+  p.settings.wechatAppId = 'wx-demo';
+  p.getWechatSecret = () => 'sec-demo';
+  const v = view(p);
+  v.setArticleFile(A);
+  v.busy = true;
+
+  await v.copyArticle();
+  await v.sendDraft();
+  assert.equal(refreshes, 0);
+  assert.deepEqual(v.copied, []);
+  assert.equal(globalThis.__moliuModalOpens, 0);
+  assert.equal(globalThis.__moliuWorkspaceNotices.filter((msg) => /正在处理图片或封面/.test(msg)).length, 2);
+});
+
 test('refresh preserves unsaved draft banner while draftSaveFailed is true, and commitCover clears it and flushes external sync', async () => {
   globalThis.__moliuPrepare = async (_app, _settings, { file, content }) => ({ ...prepared(file), markdown: content });
   const p = plugin();

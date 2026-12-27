@@ -105,12 +105,15 @@ export default class EditorialPublisherPlugin extends Plugin {
     proxy?: { apiBaseUrl?: string; proxyToken?: string },
   ): Promise<void> {
     if (this.unloaded) throw new Error("插件已重新加载，请关闭当前窗口后重新打开再保存。");
-    if (secret !== undefined || proxy?.proxyToken !== undefined) {
-      if (!this.app.secretStorage) throw new Error("当前 Obsidian 不支持 SecretStorage，请升级到 1.15 或更高版本。");
-      if (secret !== undefined) this.app.secretStorage.setSecret(WECHAT_SECRET_ID, secret);
-      if (proxy?.proxyToken !== undefined) this.app.secretStorage.setSecret(WECHAT_PROXY_TOKEN_ID, proxy.proxyToken);
+    const writesSecret = secret !== undefined || proxy?.proxyToken !== undefined;
+    if (writesSecret && !this.app.secretStorage) {
+      throw new Error("当前 Obsidian 不支持 SecretStorage，请升级到 1.15 或更高版本。");
     }
-    const prevSettings = this.settings;
+    const prevWechat = {
+      wechatAppId: this.settings.wechatAppId,
+      wechatAccountId: this.settings.wechatAccountId,
+      wechatApiBaseUrl: this.settings.wechatApiBaseUrl,
+    };
     this.settings = {
       ...this.settings,
       wechatAppId: appId.trim(),
@@ -121,9 +124,36 @@ export default class EditorialPublisherPlugin extends Plugin {
     try {
       await this.persist({ throwOnUnloaded: true });
     } catch (error) {
-      this.settings = prevSettings;
+      this.settings = { ...this.settings, ...prevWechat };
       this.clearWechatClient();
       throw error;
+    }
+    if (this.unloaded) {
+      throw new Error("插件已重新加载，请关闭当前窗口后重新打开再保存。");
+    }
+    if (writesSecret) {
+      const storage = this.app.secretStorage;
+      let prevSecret = "";
+      let secretWritten = false;
+      try {
+        if (secret !== undefined) {
+          prevSecret = this.getWechatSecret();
+          storage.setSecret(WECHAT_SECRET_ID, secret);
+          secretWritten = true;
+        }
+        if (proxy?.proxyToken !== undefined) {
+          storage.setSecret(WECHAT_PROXY_TOKEN_ID, proxy.proxyToken);
+        }
+      } catch (error) {
+        if (secretWritten) {
+          try { storage.setSecret(WECHAT_SECRET_ID, prevSecret); } catch { /* Best-effort rollback. */ }
+        }
+        this.settings = { ...this.settings, ...prevWechat };
+        this.clearWechatClient();
+        await this.persist().catch(() => undefined);
+        throw error;
+      }
+      this.clearWechatClient();
     }
     this.editorialSettingTab?.refreshIfOpen({ markSaved: true });
     this.notifySettingsChanged(false);
@@ -353,7 +383,12 @@ export default class EditorialPublisherPlugin extends Plugin {
     // "tab" always lands in the main editing area, even while a sidebar has focus.
     const leaf = side === "main" ? workspace.getLeaf("tab") : workspace.getRightLeaf(false);
     if (!leaf) throw new Error("无法打开右侧栏。");
-    await leaf.setViewState({ type: WORKSPACE_VIEW_TYPE, state, active: true });
+    try {
+      await leaf.setViewState({ type: WORKSPACE_VIEW_TYPE, state, active: true });
+    } catch (error) {
+      leaf.detach();
+      throw error;
+    }
     if (existing && existing !== leaf) existing.detach();
     return { leaf, existed: Boolean(existing) };
   }
