@@ -1386,3 +1386,61 @@ test('refresh preserves unsaved draft banner while draftSaveFailed is true, and 
   assert.equal(v.pendingExternalSync, null);
   assert.equal(v.draft.coverPath, cover.path);
 });
+
+test('interaction mutual-exclusion guards block overlapping optimize, cover, copy, and draft actions', async () => {
+  globalThis.__moliuWorkspaceNotices = [];
+  globalThis.__moliuModalOpens = 0;
+  const p = plugin();
+  const v = view(p);
+  v.setArticleFile(A);
+  let reads = 0;
+  let coverAllocations = 0;
+  v.app.vault.cachedRead = async () => { reads += 1; return ''; };
+  v.app.fileManager = {
+    getAvailablePathForAttachment: async () => { coverAllocations += 1; return 'cover.png'; },
+  };
+
+  // While drafting, optimize / cover / copy bail out cleanly.
+  v.drafting = true;
+  await v.optimizeLocalImages();
+  await v.applyLocalOptimization(A, [{
+    file: { path: 'a.png', name: 'a.png' },
+    oldPath: 'a.png',
+    targetPath: 'a.jpg',
+    isCover: false,
+    inBody: true,
+    originalMime: 'image/png',
+    targetMime: 'image/jpeg',
+    originalBytes: 100,
+    optimizedBytes: 50,
+    originalData: new Uint8Array([1]),
+    optimizedData: new Uint8Array([2]),
+    savedBytes: 50,
+    savedPercent: 50,
+  }], true);
+  await v.createCover();
+  await v.copyArticle();
+  assert.equal(reads, 0);
+  assert.equal(coverAllocations, 0);
+  assert.equal(globalThis.__moliuWorkspaceNotices.length, 4);
+  assert.ok(globalThis.__moliuWorkspaceNotices.every((msg) => /请稍候/.test(msg)));
+
+  // While preparingDraft, optimize / copy also bail out cleanly.
+  globalThis.__moliuWorkspaceNotices = [];
+  v.drafting = false;
+  v.preparingDraft = true;
+  await v.optimizeLocalImages();
+  await v.copyArticle();
+  assert.equal(reads, 0);
+  assert.equal(globalThis.__moliuWorkspaceNotices.length, 2);
+
+  // While copying, sendDraft bails out cleanly without opening modals or refreshing.
+  globalThis.__moliuWorkspaceNotices = [];
+  v.preparingDraft = false;
+  v.copying = true;
+  await v.sendDraft();
+  assert.equal(globalThis.__moliuModalOpens, 0);
+  assert.equal(reads, 0);
+  assert.equal(globalThis.__moliuWorkspaceNotices.length, 1);
+  assert.match(globalThis.__moliuWorkspaceNotices[0], /正在复制/);
+});

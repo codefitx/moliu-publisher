@@ -653,19 +653,20 @@ export class EditorialWorkspaceView extends ItemView {
       this.imagesButton.disabled = this.loading || !this.article;
       this.imagesButton.setText(this.loading ? "正在检查图片…" : this.article ? imageSummary(this.article.images) : "图片状态待检查");
     }
-    if (this.copyButton) { this.copyButton.disabled = this.loading || !this.article || this.copying || this.busy; this.copyButton.setText(this.copying && !this.copyingMetadata ? "正在复制…" : "复制正文"); }
+    const interactionBusy = this.isInteractionBusy();
+    if (this.copyButton) { this.copyButton.disabled = this.loading || !this.article || interactionBusy; this.copyButton.setText(this.copying && !this.copyingMetadata ? "正在复制…" : "复制正文"); }
     for (const { field, button } of this.metadataButtons) {
       button.disabled = !this.articleFile || this.copying || ((field === "author" || this.draft.titleEdited) && !this.draft[field].trim());
       button.setText(this.copyingMetadata === field ? "正在复制…" : field === "title" ? "复制标题" : "复制作者");
     }
-    if (this.generateButton) { this.generateButton.disabled = this.busy || !this.article; this.generateButton.setText(this.busy ? "正在处理…" : this.draft.coverPath ? "重新生成封面" : "生成封面"); }
-    if (this.importButton) this.importButton.disabled = this.busy || !this.article;
+    if (this.generateButton) { this.generateButton.disabled = interactionBusy || !this.article; this.generateButton.setText(this.busy ? "正在处理…" : this.draft.coverPath ? "重新生成封面" : "生成封面"); }
+    if (this.importButton) this.importButton.disabled = interactionBusy || !this.article;
     if (this.draftButton) {
-      this.draftButton.disabled = this.drafting || this.preparingDraft || this.loading || this.busy || !this.article;
+      this.draftButton.disabled = interactionBusy || this.loading || !this.article;
       this.draftButton.setText(this.drafting ? "存草稿中…" : draftMediaIdForAccount(this.draft, this.plugin.settings.wechatAppId) ? "更新草稿" : "存草稿");
     }
     const optimizeButton = this.imagesPanel?.querySelector<HTMLButtonElement>('[data-action="optimize-local"]');
-    if (optimizeButton) optimizeButton.disabled = this.busy || this.optimizeModalOpen || this.loading;
+    if (optimizeButton) optimizeButton.disabled = interactionBusy || this.optimizeModalOpen || this.loading;
     this.updatePreflightStatus();
     this.flushPendingExternalSync();
   }
@@ -674,7 +675,7 @@ export class EditorialWorkspaceView extends ItemView {
     if (!this.imagesPanel) return;
     renderImagesPanel(this.imagesPanel, this.article?.images || [], {
       hasCover: Boolean(this.draft.coverPath && this.app.vault.getFileByPath(this.draft.coverPath)),
-      optimizeDisabled: this.busy || this.optimizeModalOpen || this.loading,
+      optimizeDisabled: this.isInteractionBusy() || this.optimizeModalOpen || this.loading,
       onDownloadBundle: () => this.downloadImages(),
       onOptimizeLocalImages: () => void this.optimizeLocalImages(),
       onCopyImage: (image) => void this.copyImage(image),
@@ -713,6 +714,10 @@ export class EditorialWorkspaceView extends ItemView {
   }
   async optimizeLocalImages(): Promise<void> {
     if (this.closed || this.busy || this.optimizeModalOpen || !this.articleFile) return;
+    if (this.isInteractionBusy()) {
+      new Notice("当前正在复制或保存草稿，请稍候。");
+      return;
+    }
     const file = this.articleFile;
     this.busy = true;
     this.updateActions();
@@ -784,6 +789,10 @@ export class EditorialWorkspaceView extends ItemView {
       return;
     }
     if (this.busy || !selected.length) return;
+    if (this.isInteractionBusy()) {
+      new Notice("当前正在复制或保存草稿，请稍候。");
+      return;
+    }
     this.busy = true;
     this.updateActions();
     let didRunApply = false;
@@ -1072,8 +1081,8 @@ export class EditorialWorkspaceView extends ItemView {
   }
   async sendDraft(): Promise<void> {
     if (this.closed || !this.articleFile || this.drafting || this.preparingDraft) return;
-    if (this.busy) {
-      new Notice("当前正在处理图片或封面，请稍候。");
+    if (this.busy || this.copying) {
+      new Notice(this.busy ? "当前正在处理图片或封面，请稍候。" : "当前正在复制，请稍候。");
       return;
     }
     const appId = (this.plugin.settings.wechatAppId || "").trim();
@@ -1271,6 +1280,10 @@ export class EditorialWorkspaceView extends ItemView {
   }
   async createCover(): Promise<void> {
     if (this.busy || this.closed || !this.articleFile) return;
+    if (this.isInteractionBusy()) {
+      new Notice("当前正在复制或保存草稿，请稍候。");
+      return;
+    }
     const sourcePath = this.articleFile.path, spec = { title: this.draft.coverTitle, label: this.draft.label, number: this.draft.number, accountName: this.draft.account, legacyDecorations: this.draft.legacyDecorations };
     this.busy = true; this.updateActions(); this.coverError?.hide();
     try { const path = await generateCover(this.app, spec, sourcePath); await this.commitCover(sourcePath, path); new Notice("封面已生成并保存到附件。"); }
@@ -1284,6 +1297,11 @@ export class EditorialWorkspaceView extends ItemView {
   }
   private async importCover(): Promise<void> {
     const file = this.coverInput?.files?.[0]; if (!file || this.busy || this.closed || !this.articleFile) return;
+    if (this.isInteractionBusy()) {
+      new Notice("当前正在复制或保存草稿，请稍候。");
+      if (this.coverInput) this.coverInput.value = "";
+      return;
+    }
     const sourcePath = this.articleFile.path; this.busy = true; this.updateActions(); this.coverError?.hide();
     try {
       if (file.size > 10 * 1024 * 1024) throw new Error("图片超过 10 MB，请换一张小一些的图片。");
@@ -1325,8 +1343,8 @@ export class EditorialWorkspaceView extends ItemView {
   }
   async copyArticle(): Promise<void> {
     if (this.closed || this.copying) return;
-    if (this.busy) {
-      new Notice("当前正在处理图片或封面，请稍候。");
+    if (this.busy || this.drafting || this.preparingDraft) {
+      new Notice(this.busy ? "当前正在处理图片或封面，请稍候。" : "当前正在保存草稿，请稍候。");
       return;
     }
     if (!this.articleFile) this.setArticleFile(this.app.workspace.getActiveFile());
