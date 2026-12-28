@@ -1,5 +1,24 @@
 import { readImageDimensions } from "./image-optimize";
 
+/**
+ * Losslessly compacts CSSOM-serialized inline styles (hex colors, no extra
+ * spaces around `:` / `;`, strips CSSOM `border-image:none`, shortens `0px`).
+ */
+export function compactInlineStyle(cssText: string): string {
+  return cssText
+    .replace(/\brgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)/gi, (match, r: string, g: string, b: string) => {
+      const channels = [Number(r), Number(g), Number(b)];
+      if (channels.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return match;
+      return `#${channels.map((n) => n.toString(16).padStart(2, "0")).join("")}`;
+    })
+    .replace(/:\s+/g, ":")
+    .replace(/;\s+/g, ";")
+    .replace(/(?:^|;)border-image:none(?=;|$)/gi, "")
+    .replace(/(^|[:\s(])0px(?=[;\s),]|$)/gi, (_m, lead: string) => `${lead}0`)
+    .replace(/^;+|;+$/g, "")
+    .trim();
+}
+
 // WeChat editor spec: public background container, inline-only leaf nodes and
 // ordinary flow. Keep this shared by preview and both clipboard paths.
 export function finalizeWechatHtml(html: string, imageMatte = "#efede7", imageWidths?: Record<string, number>): string {
@@ -15,11 +34,6 @@ export function finalizeWechatHtml(html: string, imageMatte = "#efede7", imageWi
   for (const element of Array.from(
     document.body.querySelectorAll<HTMLElement>("*"),
   )) {
-    // CSSOM serialization resolves duplicate declarations and normalizes colors
-    // before the editor imports styles into its own document model.
-    if (element.style.cssText)
-      element.setAttribute("style", element.style.cssText);
-    else element.removeAttribute("style");
     element.removeAttribute("class");
     if (element.tagName === "IMG") {
       // Pixels are not dark-mode converted. A light neutral matte remains light
@@ -31,6 +45,11 @@ export function finalizeWechatHtml(html: string, imageMatte = "#efede7", imageWi
       const width = known && Number.isFinite(known) && known > 0 ? known : embeddedImageWidth(src);
       if (width) element.setAttribute("data-w", String(width));
     }
+    // CSSOM serialization resolves duplicate declarations and normalizes colors
+    // before compacting them for the editor and WeChat draft API.
+    const compact = element.style.cssText ? compactInlineStyle(element.style.cssText) : "";
+    if (compact) element.setAttribute("style", compact);
+    else element.removeAttribute("style");
   }
   // Wrap runs of inline children, not entire lists/tables/quotes, in leaves.
   // Native pre/code whitespace is preserved; no spaces or code lines rewritten.
@@ -61,7 +80,7 @@ export function finalizeWechatHtml(html: string, imageMatte = "#efede7", imageWi
         leaf.setAttribute("leaf", "");
         // WeChat strips spans without a style attribute; keep the code leaf
         // (and its highlighted tokens) from being unwrapped.
-        if (parent.closest("[data-moliu-code]")) leaf.style.color = "inherit";
+        if (parent.closest("[data-moliu-code]")) leaf.setAttribute("style", "color:inherit");
         parent.insertBefore(leaf, child);
       }
       leaf.append(child);

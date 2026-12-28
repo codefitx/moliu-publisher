@@ -641,7 +641,27 @@ test('sendDraft refreshes when article is null and rejects oversized HTML before
   await v.sendDraft();
   assert.ok(v.article, 'sendDraft should refresh the article when starting from null');
   assert.equal(globalThis.__moliuModalOpens, 0);
-  assert.ok(globalThis.__moliuWorkspaceNotices.some((msg) => /2 万字符/.test(msg)), `expected size notice, got: ${globalThis.__moliuWorkspaceNotices.join('; ')}`);
+  assert.ok(globalThis.__moliuWorkspaceNotices.some((msg) => /2 万字/.test(msg)), `expected size notice, got: ${globalThis.__moliuWorkspaceNotices.join('; ')}`);
+});
+
+test('sendDraft allows heavy inline-styled HTML with short visible text under 1 MB', async () => {
+  globalThis.__moliuWorkspaceNotices = [];
+  globalThis.__moliuModalOpens = 0;
+  const styled = `<section>${`<p style="font-size:16px;color:#35465b;line-height:1.85">字</p>`.repeat(500)}</section>`;
+  globalThis.__moliuPrepare = async (_app, _settings, { file }) => ({
+    ...prepared(file),
+    markdown: styled,
+  });
+  const p = plugin();
+  p.settings.wechatAppId = 'wx-test';
+  p.getWechatSecret = () => 'secret-value';
+  const v = view(p);
+  const files = new Map([[A.path, A], [cover.path, cover]]);
+  v.app.vault.getFileByPath = (path) => files.get(path) ?? null;
+  v.setArticleFile(A);
+  v.draft.coverPath = cover.path;
+  await v.sendDraft();
+  assert.equal(globalThis.__moliuModalOpens, 1);
 });
 
 test('sendDraft proceeds during debounce loading and blocks re-entry while preparing', async () => {

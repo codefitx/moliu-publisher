@@ -105,8 +105,8 @@ export async function prepareDraft(source: DraftSource): Promise<DraftPrepared> 
   const authorLength = [...source.author.trim()].length;
   if (authorLength > 16) throw new Error(`作者 ${authorLength} 字，公众号草稿接口上限 16 字。`);
   const estimated = estimateDraftHtmlSize(source.html, 40);
-  if (estimated.characters >= 20000) {
-    throw new WechatApiError(`正文约 ${estimated.characters} 字符，超过公众号草稿接口的 2 万字符上限；请拆分文章或压缩内容。`);
+  if (estimated.textCharacters >= 20000) {
+    throw new WechatApiError(`正文纯文本约 ${estimated.textCharacters} 字，超过公众号草稿接口的 2 万字上限；请拆分文章或精简内容。`);
   }
   if (estimated.bytes >= 1024 * 1024) {
     throw new WechatApiError(`正文约 ${Math.round(estimated.bytes / 1024)} KB，超过公众号草稿接口的 1 MB 上限；请拆分文章或压缩内容。`);

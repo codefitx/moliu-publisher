@@ -139,15 +139,15 @@ function checkDelivery(input: PreflightInput, issues: PreflightIssue[]): void {
     push(issues, { id: "delivery:author-long", group: "delivery", severity: "warn", title: `作者 ${[...input.author.trim()].length} 字，超过草稿接口上限`, detail: "直连草稿箱的作者上限是 16 字，超过会被拒绝；手动复制到公众号后台仍可能可用。" });
   }
   const estimated = estimateDraftHtmlSize(input.html, 80);
-  if (estimated.characters >= 20000 || estimated.bytes >= 1024 * 1024) {
+  if (estimated.textCharacters >= 20000 || estimated.bytes >= 1024 * 1024) {
     push(issues, {
       id: "delivery:content-long",
       group: "delivery",
       severity: "warn",
-      title: estimated.characters >= 20000
-        ? `正文约 ${estimated.characters} 字符，超过草稿接口上限`
-        : `正文约 ${Math.round(estimated.bytes / 1024)} KB，超过草稿接口上限`,
-      detail: "直连草稿箱上限为 2 万字符且小于 1 MB，超出时会被微信拒绝；手动复制到公众号后台通常仍可使用。",
+      title: estimated.textCharacters >= 20000
+        ? `正文纯文本约 ${estimated.textCharacters} 字，超过草稿接口上限`
+        : `正文 HTML 约 ${Math.round(estimated.bytes / 1024)} KB，超过草稿接口上限`,
+      detail: "直连草稿箱要求正文纯文本少于 2 万字且 HTML 小于 1 MB，超出时会被微信拒绝；手动复制到公众号后台通常仍可使用。",
     });
   }
   if (!input.hasCover) {

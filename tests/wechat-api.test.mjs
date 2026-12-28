@@ -98,7 +98,14 @@ test("draft fields are validated before requests", () => {
   assert.throws(() => validateArticleForDraft(article({ title: "长".repeat(33) })), /32 字/);
   assert.throws(() => validateArticleForDraft(article({ author: "长".repeat(17) })), /16 字/);
   assert.throws(() => validateArticleForDraft(article({ thumb_media_id: "" })), /封面/);
-  assert.throws(() => validateArticleForDraft(article({ content: "字".repeat(20000) })), /2 万字符/);
+  assert.throws(() => validateArticleForDraft(article({ content: "字".repeat(20000) })), /2 万字/);
+  // Heavy inline-styled HTML with short visible text (< 20,000) and < 1 MB passes.
+  const styled = `<section>${`<p style="font-size:16px;color:#35465b;line-height:1.85">字</p>`.repeat(500)}</section>`;
+  assert.ok(styled.length > 25000);
+  assert.doesNotThrow(() => validateArticleForDraft(article({ content: styled })));
+  // Payloads >= 1 MB are still rejected even when visible text is short.
+  const hugeHtml = `<section data-pad="${"a".repeat(1024 * 1024)}"><p>短文</p></section>`;
+  assert.throws(() => validateArticleForDraft(article({ content: hugeHtml })), /1 MB/);
 });
 
 test("update sends a single article object and the media id", async () => {
@@ -269,7 +276,11 @@ test("estimateDraftHtmlSize replaces img src URLs without rewriting code snippet
   const expected = `<section><img src="https://mmbiz.qpic.cn/${"x".repeat(58)}"><p>src='https://example.com/${"x".repeat(120)}'</p></section>`;
   const result = estimateDraftHtmlSize(snippet, 80);
   assert.equal(result.characters, [...expected].length);
+  assert.equal(result.textCharacters, [..."src='https://example.com/" + "x".repeat(120) + "'"].length);
   assert.equal(result.bytes, new TextEncoder().encode(expected).length);
+
+  const entities = estimateDraftHtmlSize(`<section><style>.x{color:red}</style><p>a&nbsp;&amp;&lt;&#39;b</p></section>`, 80);
+  assert.equal(entities.textCharacters, 6);
 });
 
 test("public IP detection accepts real public addresses next to RFC 5737/6890 /24 ranges", async () => {

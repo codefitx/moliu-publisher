@@ -101,8 +101,18 @@ export function wechatApiHostLabel(raw?: string): string {
   }
 }
 
+/** Counts visible Unicode characters in HTML without requiring DOMParser. */
+export function visibleTextLength(html: string): number {
+  const withoutNoise = html
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "")
+    .replace(/<[^>]*>/g, "")
+    .replace(/&(?:#\d+|#x[0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]+);/g, " ");
+  return [...withoutNoise].length;
+}
+
 /** Estimates post-upload draft HTML size by replacing data/external image URLs with a fixed-length placeholder. */
-export function estimateDraftHtmlSize(html: string, imageUrlLength = 80): { characters: number; bytes: number } {
+export function estimateDraftHtmlSize(html: string, imageUrlLength = 80): { characters: number; textCharacters: number; bytes: number } {
   const placeholder = `https://mmbiz.qpic.cn/${"x".repeat(Math.max(0, imageUrlLength - 22))}`;
   const estimated = html.replace(/<img\b[^>]*>/gi, (tag) => tag.replace(/\bsrc\s*=\s*(["'])([\s\S]*?)\1/gi, (match, quote: string, raw: string) => {
     const src = raw.trim();
@@ -119,6 +129,7 @@ export function estimateDraftHtmlSize(html: string, imageUrlLength = 80): { char
   }));
   return {
     characters: [...estimated].length,
+    textCharacters: visibleTextLength(estimated),
     bytes: new TextEncoder().encode(estimated).length,
   };
 }
@@ -132,10 +143,10 @@ export function validateArticleForDraft(article: WechatArticlePayload): void {
   if (article.digest && [...article.digest].length > 120) throw new WechatApiError(`摘要 ${[...article.digest].length} 字，公众号草稿接口上限 120 字。`);
   if (!article.thumb_media_id) throw new WechatApiError("缺少封面素材 id，请先生成或导入封面。");
   if (!article.content.trim()) throw new WechatApiError("正文为空。");
-  const characters = [...article.content].length;
-  if (characters >= 20000) throw new WechatApiError(`正文 ${characters} 字符，超过公众号草稿接口的 2 万字符上限；请拆分文章或压缩内容。`);
+  const textCharacters = visibleTextLength(article.content);
+  if (textCharacters >= 20000) throw new WechatApiError(`正文纯文本约 ${textCharacters} 字，超过公众号草稿接口的 2 万字上限；请拆分文章或精简内容。`);
   const bytes = new TextEncoder().encode(article.content).length;
-  if (bytes >= 1024 * 1024) throw new WechatApiError(`正文约 ${Math.round(bytes / 1024)} KB，超过公众号草稿接口的 1 MB 上限；请拆分文章或压缩图片。`);
+  if (bytes >= 1024 * 1024) throw new WechatApiError(`正文约 ${Math.round(bytes / 1024)} KB，超过公众号草稿接口的 1 MB 上限；请拆分文章或压缩内容。`);
 }
 
 export class WechatClient {
@@ -413,7 +424,7 @@ export function toWechatError(data: Record<string, unknown>): WechatApiError {
     40005: "图片文件类型不支持，请改用 PNG 或 JPEG",
     40006: "图片超过微信大小限制",
     40009: "图片大小或格式不符合微信要求",
-    45002: "正文超出公众号接口大小限制",
+    45002: "正文超出公众号接口大小限制（可精简内容或分段发布，或改用「复制正文」手动粘贴）",
     45003: "标题超出公众号接口限制",
     45004: "摘要超出公众号接口限制",
   };

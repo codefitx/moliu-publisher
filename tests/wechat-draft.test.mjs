@@ -154,8 +154,26 @@ test("oversized content is rejected before the permanent cover upload", async ()
     coverBytes: new Uint8Array([1]).buffer,
     coverMime: "image/png",
     client: fake,
-  }), /2 万字符/);
+  }), /2 万字/);
   assert.equal(fake.calls.cover, 0);
+});
+
+test("heavy inline-styled HTML under 20k visible chars and 1 MB is allowed", async () => {
+  const fake = client();
+  const styled = `<section>${`<p style="font-size:16px;color:#35465b;line-height:1.85">字</p>`.repeat(500)}</section>`;
+  assert.ok(styled.length > 25000);
+  const prepared = await prepareDraft({
+    title: "标题",
+    author: "",
+    html: styled,
+    plainText: "字".repeat(500),
+    images: [],
+    coverBytes: new Uint8Array([1]).buffer,
+    coverMime: "image/png",
+    client: fake,
+  });
+  assert.ok(prepared.article.content.length > 25000);
+  assert.equal(fake.calls.cover, 1);
 });
 
 test("digest skips the header and is capped at 120 characters", () => {
@@ -281,7 +299,7 @@ test("oversized draft HTML stops before uploading body images, while large data 
     coverBytes: new Uint8Array([1]).buffer,
     coverMime: "image/png",
     client: fake,
-  }), /2 万字符/);
+  }), /2 万字/);
   assert.equal(fake.calls.body.length, 0);
   assert.equal(fake.calls.cover, 0);
 

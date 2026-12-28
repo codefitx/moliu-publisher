@@ -1186,8 +1186,8 @@ export class EditorialWorkspaceView extends ItemView {
         return;
       }
       const estimated = estimateDraftHtmlSize(article.html, 40);
-      if (estimated.characters >= 20000) {
-        new Notice(`正文约 ${estimated.characters} 字符，超过公众号草稿接口的 2 万字符上限；请拆分文章或压缩内容。`);
+      if (estimated.textCharacters >= 20000) {
+        new Notice(`正文纯文本约 ${estimated.textCharacters} 字，超过公众号草稿接口的 2 万字上限；请拆分文章或精简内容。`);
         return;
       }
       if (estimated.bytes >= 1024 * 1024) {

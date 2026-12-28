@@ -74,6 +74,58 @@ const markdown = new MarkdownIt({
   },
 });
 
+// CommonMark treats CJK punctuation (《》“”（）「」) as punctuation, breaking
+// `**《...》**` and `**“...”**` flanking rules that Obsidian renders as bold.
+// Relax only `*` delimiters at CJK ideograph / punctuation boundaries on this instance.
+const isCjkIdeograph = (code: number): boolean =>
+  (code >= 0x4e00 && code <= 0x9fff)
+  || (code >= 0x3400 && code <= 0x4dbf)
+  || (code >= 0xf900 && code <= 0xfaff)
+  || (code >= 0x20000 && code <= 0x2fa1f)
+  || (code >= 0x2e80 && code <= 0x2fdf)
+  || (code >= 0x3040 && code <= 0x30ff)
+  || (code >= 0x31f0 && code <= 0x31ff)
+  || (code >= 0xac00 && code <= 0xd7af);
+
+const isCjkPunctuation = (code: number): boolean =>
+  (code >= 0x3001 && code <= 0x303f)
+  || (code >= 0xff01 && code <= 0xffef)
+  || (code >= 0x2018 && code <= 0x201f)
+  || code === 0x2014
+  || code === 0x2026;
+
+const codePointBefore = (src: string, index: number): number => {
+  if (index <= 0) return 0x20;
+  const low = src.charCodeAt(index - 1);
+  if (index >= 2 && (low & 0xfc00) === 0xdc00) {
+    const high = src.charCodeAt(index - 2);
+    if ((high & 0xfc00) === 0xd800) {
+      return 0x10000 + ((high - 0xd800) << 10) + (low - 0xdc00);
+    }
+  }
+  return low;
+};
+
+const BaseInlineState = markdown.inline.State;
+class CjkStateInline extends BaseInlineState {
+  override scanDelims(start: number, canSplitWord: boolean) {
+    const res = super.scanDelims(start, canSplitWord);
+    if (this.src.charCodeAt(start) !== 0x2a || !canSplitWord) return res;
+    const lastChar = codePointBefore(this.src, start);
+    const nextPos = start + res.length;
+    const nextChar = nextPos < this.posMax ? (this.src.codePointAt(nextPos) ?? 0x20) : 0x20;
+    const isWs = (code: number) => markdown.utils.isWhiteSpace(code);
+    if (!res.can_open && !isWs(nextChar) && (isCjkIdeograph(lastChar) || isCjkPunctuation(nextChar))) {
+      res.can_open = true;
+    }
+    if (!res.can_close && !isWs(lastChar) && (isCjkIdeograph(nextChar) || isCjkPunctuation(lastChar))) {
+      res.can_close = true;
+    }
+    return res;
+  }
+}
+markdown.inline.State = CjkStateInline;
+
 // Keep non-comment raw HTML escaped like html:false, but drop HTML comments
 // using CommonMark's own block/inline rules so indented code stays intact.
 const escapeRawHtml = (raw: string): string => {

@@ -290,13 +290,21 @@ test("the signature changes with content and cover state", () => {
   assert.equal(first, preflightHash({ ...base }));
 });
 
-test("preflight warns on draft HTML over 20k chars without counting base64 image payloads", () => {
+test("preflight warns on draft HTML over 20k visible chars or 1 MB without false-positives on inline styles or base64 images", () => {
   const tooLong = runPreflight({ ...base, html: `<section><p>${"字".repeat(20000)}</p></section>` });
   assert.ok(ids(tooLong).includes("delivery:content-long"));
 
   const bigBase64 = `<section><p>短文</p><img src="data:image/png;base64,${"A".repeat(25000)}"></section>`;
   const imageHeavy = runPreflight({ ...base, html: bigBase64 });
   assert.ok(!ids(imageHeavy).includes("delivery:content-long"));
+
+  const styleHeavy = `<section>${`<p style="font-size:16px;color:#35465b;line-height:1.85">字</p>`.repeat(500)}</section>`;
+  assert.ok(styleHeavy.length > 25000);
+  const styled = runPreflight({ ...base, html: styleHeavy });
+  assert.ok(!ids(styled).includes("delivery:content-long"));
+
+  const overOneMb = `<section data-pad="${"a".repeat(1024 * 1024)}"><p>短文</p></section>`;
+  assert.ok(ids(runPreflight({ ...base, html: overOneMb })).includes("delivery:content-long"));
 });
 
 test("HTTP link after HTTPS link is still reported on the HTTP line", () => {

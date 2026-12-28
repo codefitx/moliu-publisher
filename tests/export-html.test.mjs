@@ -35,7 +35,7 @@ for (const theme of publisherThemes) {
     assert.equal(codeBlock.querySelectorAll("[data-moliu-code-line]").length, code.replace(/\n$/, "").split("\n").length);
     assert.ok(plain.includes(code.trimEnd()), "plain text preserves exact code whitespace");
     for (const cell of doc.querySelectorAll("th,td")) assert.equal(cell.style.overflowWrap, "anywhere");
-    assert.ok(codeBlock.querySelector('span[style*="color: rgb"]'), "code highlighting survives export");
+    assert.ok(codeBlock.querySelector('span[style*="color:#"]'), "code highlighting survives export");
     assert.equal(article.lastElementChild.textContent, options.footerText);
     assert.equal(doc.querySelector("[data-ignore-width], [data-ignore-dm], [data-no-dark]"), null, "do not silence WeChat checks or conversion");
     assert.equal(img.style.backgroundColor, docStyle(`background-color:${theme.imageMatte}`).backgroundColor);
@@ -76,7 +76,7 @@ test("code blocks use semantic line paragraphs instead of pre or inline br runs"
     ["2.4em", "-2.4em"], ["0px", ""], ["2.4em", "-2.4em"],
   ]);
   assert.ok(block.textContent.includes("\u00a0"), "indentation uses non-breaking spaces");
-  assert.ok(block.querySelector('span[style*="color: rgb"]'), "syntax highlighting survives");
+  assert.ok(block.querySelector('span[style*="color:#"]'), "syntax highlighting survives");
   const leaf = block.querySelector("span[leaf]");
   assert.ok(leaf?.getAttribute("style")?.includes("color"), "code leaf keeps a style attribute");
   assert.ok(!html.includes("<pre"), "no pre element for WeChat code blocks");
@@ -89,8 +89,8 @@ test("whole-block highlighting and Tab whitespace survive line splitting", () =>
   const lines = [...doc.querySelectorAll("[data-moliu-code-line]")];
   assert.equal(lines.length, 3);
   assert.equal(lines[0].querySelectorAll("[data-moliu-code-tab]").length, 1);
-  const stringColor = lines[0].querySelector('span[style*="color: rgb"]').style.color;
-  const continuedString = lines[1].querySelector('span[style*="color: rgb"]');
+  const stringColor = lines[0].querySelector('span[style*="color:#"]').style.color;
+  const continuedString = lines[1].querySelector('span[style*="color:#"]');
   assert.ok(continuedString.textContent.includes("second"));
   assert.equal(continuedString.style.color, stringColor);
   assert.equal(plainTextFromHtml(html), '\tmessage = """first\n\tsecond  value\nthird"""');
@@ -357,10 +357,10 @@ for (const theme of publisherThemes) {
 test('a top or bottom margin declared with !important or as a longhand is cleared the same way', () => {
   const styles = { ...publisherThemes[0].styles, blockquote: 'margin:36px 0 !important;border-left:2px solid #a34d3c', hr: 'margin-top:30px !important;margin-bottom:12px;border:0' };
   const styleOf = (tag, source) => parse(renderDocument(source, '', '', '', '', '', styles, bare)).querySelector(tag).getAttribute('style');
-  assert.match(styleOf('blockquote', '> 引用\n\n正文'), /margin:\s*0px 0px 36px\s*!important/);
-  assert.match(styleOf('blockquote', '正文\n\n> 引用'), /margin:\s*36px 0px 0px\s*!important/);
-  assert.match(styleOf('hr', '---\n\n正文'), /margin-top:\s*0px\s*!important;\s*margin-bottom:\s*12px;/);
-  assert.match(styleOf('hr', '正文\n\n---'), /margin-top:\s*30px\s*!important;\s*margin-bottom:\s*0px;/);
+  assert.match(styleOf('blockquote', '> 引用\n\n正文'), /margin:0 0 36px\s*!important/);
+  assert.match(styleOf('blockquote', '正文\n\n> 引用'), /margin:36px 0 0\s*!important/);
+  assert.match(styleOf('hr', '---\n\n正文'), /margin-top:0\s*!important;margin-bottom:12px/);
+  assert.match(styleOf('hr', '正文\n\n---'), /margin-top:30px\s*!important;margin-bottom:0/);
 });
 
 test('stripTitleWithMap preserves exact 1-based source line numbers when H1 is not at the start', () => {
@@ -491,4 +491,44 @@ test("lists carry explicit list-style-type, font-size, and color across themes",
     assert.equal(quoteLi.style.fontSize, "15px");
     assert.equal(quoteLi.style.color, docStyle(theme.styles.blockquoteLi).color);
   }
+});
+
+test("finalizeWechatHtml compacts CSSOM inline styles losslessly and stays idempotent", () => {
+  const input = '<p style="font-family: SFMono-Regular, &quot;Liberation Mono&quot;, monospace; color: rgb(18, 62, 108); margin: 0px 0px 12px; border-width: 1px 0px 0px; border-image: none; background-color: rgba(0, 0, 0, 0.5);">hi</p>';
+  const once = finalizeWechatHtml(input);
+  assert.ok(!once.includes("rgb("), `expected hex colors, got: ${once}`);
+  assert.ok(!once.includes("border-image"), `expected border-image stripped, got: ${once}`);
+  assert.ok(once.includes("color:#123e6c"), `expected compact hex color, got: ${once}`);
+  assert.ok(once.includes("Liberation Mono"), `expected font name spacing preserved, got: ${once}`);
+  assert.ok(once.includes("rgba(0, 0, 0, 0.5)"), `expected rgba preserved, got: ${once}`);
+  assert.ok(!once.includes("0px"), `expected 0px shortened to 0, got: ${once}`);
+  assert.equal(finalizeWechatHtml(once), once, "compaction must be idempotent");
+});
+
+test("CJK punctuation flanking * emphasis matches Obsidian rendering without breaking code or ASCII", () => {
+  const theme = publisherThemes[0].styles;
+  const ep00 = "我是老卫。在这套**《2026–2027 现代 Python + AI 零基础入门》**全系列连载里，走到**“独立拆解（`Orchestral AI`）+ 个人 AI 智能体”**。";
+  const rendered = renderDocument(ep00, "", "", "", "", "", theme);
+  const doc = parse(rendered);
+  const strongs = [...doc.querySelectorAll("strong")].map((el) => el.textContent);
+  assert.deepEqual(strongs, [
+    "《2026–2027 现代 Python + AI 零基础入门》",
+    "“独立拆解（Orchestral AI）+ 个人 AI 智能体”",
+  ]);
+  assert.ok(!doc.body.textContent.includes("**"), "no literal ** markers should leak");
+
+  const cases = renderDocument(
+    "普通**加粗**、**（括号）**、*《斜体》*、Python**「特性」**介绍、这是**(重点)**内容、***粗斜体《测试》***。`**《代码》**` foo_bar_baz 2 * 3 * 4 foo*(bar)*baz",
+    "", "", "", "", "", theme,
+  );
+  const caseDoc = parse(cases);
+  assert.ok([...caseDoc.querySelectorAll("strong")].some((el) => el.textContent === "（括号）"));
+  assert.ok([...caseDoc.querySelectorAll("em")].some((el) => el.textContent === "《斜体》"));
+  assert.ok([...caseDoc.querySelectorAll("strong")].some((el) => el.textContent === "「特性」"));
+  assert.ok([...caseDoc.querySelectorAll("strong")].some((el) => el.textContent === "(重点)"));
+  assert.ok([...caseDoc.querySelectorAll("em strong")].some((el) => el.textContent === "粗斜体《测试》"));
+  assert.equal(caseDoc.querySelector("code")?.textContent, "**《代码》**");
+  assert.ok(caseDoc.body.textContent.includes("foo_bar_baz"));
+  assert.ok(caseDoc.body.textContent.includes("2 * 3 * 4"));
+  assert.ok(caseDoc.body.textContent.includes("foo*(bar)*baz"));
 });
