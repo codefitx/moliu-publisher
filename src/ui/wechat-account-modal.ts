@@ -262,8 +262,8 @@ export class WechatAccountModal extends Modal {
 
   private async clear(): Promise<void> {
     if (this.closed || this.busyAction !== null) return;
-    const appId = this.appId.trim();
-    const accountId = this.accountId.trim();
+    const appId = this.plugin.settings.wechatAppId;
+    const accountId = this.plugin.settings.wechatAccountId;
     this.ipCheckSeq += 1;
     this.detectingIp = false;
     this.busyAction = "clear";

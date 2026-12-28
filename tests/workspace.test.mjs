@@ -1736,3 +1736,78 @@ test('bindEditorScroll prefers active split leaf and binds .markdown-preview-vie
   v.detachEditorScroll();
   assert.equal(activeReadingScroller.handlers.has('scroll'), false);
 });
+
+test('commitCover refreshes card preview when cover is updated', async () => {
+  const p = plugin();
+  const v = view(p);
+  const cards = [];
+  v.surface = {
+    frame: { srcdoc: '' },
+    render() {},
+    setMode() {},
+    setLayout() {},
+    setFontScale() {},
+    setColorScheme() {},
+    renderCards(data) { cards.push(data); },
+    destroy() {},
+  };
+  const coverFile = { path: 'assets/new-cover.png', basename: 'new-cover' };
+  v.app.vault.getFileByPath = (path) => (path === coverFile.path ? coverFile : null);
+  v.app.vault.getResourcePath = (file) => `app://vault/${file.path}`;
+  v.setArticleFile(A);
+  v.article = { ...prepared(A), title: '卡片标题', bodyPlainText: '正文摘要' };
+  cards.length = 0;
+
+  await v.commitCover(A.path, coverFile.path);
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].coverUrl, 'app://vault/assets/new-cover.png');
+});
+
+test('setSyncScroll(true) rebinds editor scroller and setPreviewMode resyncs on ready when editor is scrolled', () => {
+  const p = plugin();
+  const v = view(p);
+  const handlers = new Map();
+  const scroller = {
+    scrollTop: 400,
+    scrollHeight: 1200,
+    clientHeight: 400,
+    addEventListener(name, fn) { handlers.set(name, fn); },
+    removeEventListener(name) { handlers.delete(name); },
+  };
+  v.app.workspace.getActiveViewOfType = () => ({
+    file: A,
+    getMode: () => 'source',
+    containerEl: { querySelector: (sel) => (sel.includes('.cm-scroller') ? scroller : null) },
+  });
+  let readyCallback = null;
+  const scrolled = [];
+  v.surface = {
+    frame: { srcdoc: '' },
+    render(_html, _body, _meta, _preserve, onReady) { readyCallback = onReady ?? null; },
+    setMode() {},
+    setLayout() {},
+    setFontScale() {},
+    setColorScheme() {},
+    setSyncScroll() {},
+    getBodyHeadingOffsets: () => ({ offsets: [], maxScrollTop: 1000 }),
+    scrollTo(y) { scrolled.push(y); },
+    renderCards() {},
+    destroy() {},
+  };
+  v.setArticleFile(A);
+  v.article = { ...prepared(A), title: '标题', bodyPlainText: '正文' };
+  v.sourceBody = 'a\nb\nc\nd\ne';
+  v.setSyncScroll(false, false);
+  assert.equal(v.editorScroller, null);
+
+  v.setSyncScroll(true, false);
+  assert.equal(v.editorScroller, scroller);
+  assert.ok(handlers.has('scroll'));
+  assert.ok(scrolled.length > 0 && scrolled[0] > 0);
+
+  scrolled.length = 0;
+  v.setPreviewMode('iphone', false);
+  assert.equal(typeof readyCallback, 'function');
+  readyCallback();
+  assert.ok(scrolled.length > 0 && scrolled[0] > 0);
+});

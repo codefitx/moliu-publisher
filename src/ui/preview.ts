@@ -154,6 +154,10 @@ export class PreviewSurface {
     this.oneToOne = oneToOne;
     this.el.dataset.mode = mode;
     this.stage.toggleClass("ml-one-to-one", oneToOne);
+    if (mode === "cards") {
+      this.renderVersion += 1;
+      this.pendingScroll = null;
+    }
     if (mode === "iphone" || mode === "android") {
       const d = devices[mode];
       this.bezel.src = d.image;
@@ -248,7 +252,7 @@ export class PreviewSurface {
     this.cardsStage.empty();
   }
 
-  render(html: string, bodyStyle: string, metadata: ReadingMetadata, preserveScroll = true): void {
+  render(html: string, bodyStyle: string, metadata: ReadingMetadata, preserveScroll = true, onReady?: () => void): void {
     this.navTitle.setText(metadata.account || "文章");
     const scrollTop = preserveScroll ? (this.pendingScroll ?? this.frame.contentWindow?.scrollY ?? 0) : 0;
     this.pendingScroll = scrollTop;
@@ -259,6 +263,7 @@ export class PreviewSurface {
         const target = this.pendingScroll ?? scrollTop;
         this.pendingScroll = null;
         this.frame.contentWindow?.scrollTo(0, target);
+        onReady?.();
       }, { once: true });
       this.frame.srcdoc = srcdoc;
     };

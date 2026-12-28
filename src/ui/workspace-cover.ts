@@ -28,6 +28,7 @@ export interface CoverHost {
   finishDraftPersist: (version: number, saved: boolean) => void;
   saveDraftForPath: (path: string, draft: ArticleDraft) => Promise<void>;
   updateActions: () => void;
+  onCoverUpdated?: () => void;
   markPreflightStaleAndSchedule: () => void;
   openTrackedModal: (modal: Modal, onClose?: () => void) => void;
   errorText: (error: unknown) => string;
@@ -100,6 +101,7 @@ export class WorkspaceCoverController {
     if (!this.host.isClosed() && this.host.getArticleFile()?.path === sourcePath) {
       this.host.setDraft({ ...this.host.getDraft(), coverPath });
       this.showCover();
+      this.host.onCoverUpdated?.();
       this.host.finishDraftPersist(persistVersion, true);
       this.host.markPreflightStaleAndSchedule();
       this.host.updateActions();

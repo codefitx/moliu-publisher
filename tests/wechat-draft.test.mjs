@@ -501,3 +501,24 @@ test("compareDraftReadback passes when data-moliu-* attrs are stripped, and flag
   assert.deepEqual(compareDraftReadback(lazySent, '<section><img data-src="https://mmbiz.qpic.cn/1.png"></section>').issues, []);
   assert.ok(compareDraftReadback(lazySent, "<section><img></section>").issues.some((s) => /图片/.test(s)));
 });
+
+test("compareDraftReadback ignores inter-tag whitespace changes between block tags and avoids nested code double counting", () => {
+  const rendered = renderDocumentOutput(
+    "第一段文字。\n\n第二段文字。\n\n```python\nx = 1\ny = 2\n```",
+    "标题",
+    "号",
+    "",
+    "",
+    "",
+  );
+  const minified = rendered.html.replace(/>\s+</g, "><");
+  const prettified = rendered.html.replace(/<\/p><p/g, "</p>\n<p");
+  assert.deepEqual(compareDraftReadback(rendered.html, minified).issues, []);
+  assert.deepEqual(compareDraftReadback(rendered.html, prettified).issues, []);
+  assert.ok(compareDraftReadback(rendered.html, rendered.html.replace("第二段文字", "被修改文字")).issues.some((s) => /正文文字/.test(s)));
+
+  // Nested <pre> inside a monospace <section> must not double-count code lines/indent.
+  const sent = '<section><section data-moliu-code="" style="font-family:monospace"><p data-moliu-code-line="">a</p><p data-moliu-code-line="">\u00a0\u00a0b</p></section></section>';
+  const wrapped = '<section><section style="font-family:monospace"><pre><p>a</p><p>\u00a0\u00a0b</p></pre></section></section>';
+  assert.deepEqual(compareDraftReadback(sent, wrapped).issues, []);
+});

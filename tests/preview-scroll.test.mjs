@@ -192,3 +192,53 @@ test("PreviewSurface scrollTo during load wins over stale pre-render scrollTop",
     dom.window.close();
   }
 });
+
+test("PreviewSurface switching to cards cancels in-flight dark render, invokes onReady after load, and clips fold line wrapper", async () => {
+  const { surface, dom, fireLoad } = makeSurface();
+  const prev = {
+    document: globalThis.document,
+    window: globalThis.window,
+    self: globalThis.self,
+    SVGElement: globalThis.SVGElement,
+    DOMParser: globalThis.DOMParser,
+    getComputedStyle: globalThis.getComputedStyle,
+    NodeFilter: globalThis.NodeFilter,
+    HTMLElement: globalThis.HTMLElement,
+  };
+  Object.assign(globalThis, {
+    document: dom.window.document,
+    window: dom.window,
+    self: dom.window,
+    SVGElement: dom.window.SVGElement,
+    DOMParser: dom.window.DOMParser,
+    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+    NodeFilter: dom.window.NodeFilter,
+    HTMLElement: dom.window.HTMLElement,
+  });
+  try {
+    const meta = { title: "暗色", author: "", account: "Acc" };
+    surface.setColorScheme("dark");
+    surface.frame.srcdoc = "";
+    surface.render('<section style="background-color:#fff;color:#333"><p>stale dark</p></section>', "", meta, false);
+    surface.setMode("cards");
+    await new Promise((resolve) => dom.window.setTimeout(resolve, 20));
+    assert.equal(surface.frame.srcdoc, "");
+
+    surface.setColorScheme("light");
+    surface.setMode("iphone");
+    surface.setLayout("reading");
+    let readyCount = 0;
+    surface.render("<section><p>short</p></section>", "", meta, false, () => { readyCount += 1; });
+    assert.match(surface.frame.srcdoc, /class="wechat-page"/);
+    assert.match(surface.frame.srcdoc, /\.wechat-page\{position:relative;overflow-y:clip\}/);
+    fireLoad();
+    assert.equal(readyCount, 1);
+  } finally {
+    for (const [key, value] of Object.entries(prev)) {
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+    }
+    surface.destroy();
+    dom.window.close();
+  }
+});

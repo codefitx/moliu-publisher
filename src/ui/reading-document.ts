@@ -36,7 +36,7 @@ export function readingDocument(
   const scaled = (px: number) => `${Number((px * scale).toFixed(2))}px`;
   const foldTop = options.foldHeight && Number.isFinite(options.foldHeight) && options.foldHeight > 0 ? Math.round(options.foldHeight) : 0;
   const foldCss = foldTop
-    ? `body{position:relative}.wechat-fold{position:absolute;left:0;right:0;top:${foldTop}px;border-top:1px dashed rgba(128,128,128,0.42);pointer-events:none;user-select:none;z-index:10;display:flex;justify-content:flex-end}.wechat-fold span{font-size:10px;line-height:1.4;padding:1px 6px;margin-top:2px;margin-right:8px;border-radius:3px;color:rgba(120,120,120,0.85);background:rgba(255,255,255,0.86)}html.data_color_scheme_dark .wechat-fold{border-top-color:rgba(255,255,255,0.22)}html.data_color_scheme_dark .wechat-fold span{color:rgba(200,200,200,0.75);background:rgba(25,25,25,0.86)}`
+    ? `.wechat-page{position:relative;overflow-y:clip}.wechat-fold{position:absolute;left:0;right:0;top:${foldTop}px;border-top:1px dashed rgba(128,128,128,0.42);pointer-events:none;user-select:none;z-index:10;display:flex;justify-content:flex-end}.wechat-fold span{font-size:10px;line-height:1.4;padding:1px 6px;margin-top:2px;margin-right:8px;border-radius:3px;color:rgba(120,120,120,0.85);background:rgba(255,255,255,0.86)}html.data_color_scheme_dark .wechat-fold{border-top-color:rgba(255,255,255,0.22)}html.data_color_scheme_dark .wechat-fold span{color:rgba(200,200,200,0.75);background:rgba(25,25,25,0.86)}`
     : "";
   const foldEl = foldTop ? `<div class="wechat-fold" aria-hidden="true"><span>首屏参考线</span></div>` : "";
   const darkChrome = dark
@@ -53,5 +53,5 @@ body{font-family:'mp-quote','PingFang SC',system-ui,-apple-system,BlinkMacSystem
 .wechat-account{color:#576b95}
 ${foldCss}
 ${darkChrome}
-</style></head><body style="${escapeHtml(bodyStyle)}"><header class="wechat-heading" aria-label="微信文章信息（不随正文复制）"><h1>${title || "未填写标题"}</h1>${author || account ? `<div class="wechat-meta">${author ? `<span>${author}</span>` : ""}${account ? `<span class="wechat-account">${account}</span>` : ""}</div>` : ""}</header><div class="wechat-content">${bodyHtml}</div>${foldEl}</body></html>`;
+</style></head><body style="${escapeHtml(bodyStyle)}"><div class="wechat-page"><header class="wechat-heading" aria-label="微信文章信息（不随正文复制）"><h1>${title || "未填写标题"}</h1>${author || account ? `<div class="wechat-meta">${author ? `<span>${author}</span>` : ""}${account ? `<span class="wechat-account">${account}</span>` : ""}</div>` : ""}</header><div class="wechat-content">${bodyHtml}</div>${foldEl}</div></body></html>`;
 }

@@ -457,3 +457,10 @@ test("fenced code inside blockquotes does not trigger syntax false positives", (
   assert.equal(report.issues.some((item) => item.id === "syntax:highlight"), false);
   assert.equal(report.issues.some((item) => item.id === "syntax:wikilink"), false);
 });
+
+test("preflightHash includes bodyTitleRepeated", () => {
+  assert.notEqual(
+    preflightHash({ ...base, bodyTitleRepeated: false }),
+    preflightHash({ ...base, bodyTitleRepeated: true }),
+  );
+});

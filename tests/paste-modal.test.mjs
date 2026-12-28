@@ -110,8 +110,8 @@ test("paste self-check modal highlights the text length row when text differs", 
   modal.inspect();
   const firstRow = modal.reportEl.querySelector("tbody tr");
   assert.match(firstRow.textContent, /文字（字数）/);
-  assert.equal(firstRow.children[1].textContent, "5");
-  assert.equal(firstRow.children[2].textContent, "8");
+  assert.equal(firstRow.children[1].textContent, "7");
+  assert.equal(firstRow.children[2].textContent, "10");
   assert.equal(firstRow.children[2].dataset.diff, "true");
 });
 

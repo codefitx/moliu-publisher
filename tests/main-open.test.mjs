@@ -845,3 +845,34 @@ test("saveArticleDraft notifies sibling Moliu views without self-notifying sourc
   assert.equal(leafA.view.calls, 0);
   assert.equal(leafB.view.calls, 1);
 });
+
+test("EditorialSettingTab.setControlValue notifies open views for all setting keys and flushes deferred imageOptimization on retry", async () => {
+  const h = await host({
+    data: { sidebarInitialized: true, theme: "editorial", imageOptimization: "wechat-hd", accountName: "旧号" },
+  });
+  const leaf = h.opened("right");
+  const syncCalls = [];
+  leaf.view.handleExternalSettingsChange = (imageOptChanged) => { syncCalls.push(imageOptChanged); };
+
+  await h.plugin.editorialSettingTab.setControlValue("accountName", "新号");
+  await h.plugin.editorialSettingTab.setControlValue("theme", "tutorial-blue");
+  await h.plugin.editorialSettingTab.setControlValue("imageOptimization", "compact");
+  assert.deepEqual(syncCalls, [false, false, true]);
+
+  // If imageOptimization fails to persist, retry action flushes imageOptChanged=true.
+  syncCalls.length = 0;
+  h.plugin.saveData = async () => { throw new Error("disk full"); };
+  await assert.rejects(
+    () => h.plugin.editorialSettingTab.setControlValue("imageOptimization", "off"),
+    /disk full/,
+  );
+  assert.equal(h.plugin.editorialSettingTab.saved, false);
+  assert.deepEqual(syncCalls, []);
+
+  h.plugin.saveData = async () => {};
+  const retryDef = h.plugin.editorialSettingTab.getSettingDefinitions().find((item) => typeof item.action === "function");
+  retryDef.action();
+  await settle();
+  assert.equal(h.plugin.editorialSettingTab.saved, true);
+  assert.deepEqual(syncCalls, [true]);
+});

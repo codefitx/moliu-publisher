@@ -167,3 +167,16 @@ test("renderDocument blank code line wrapped in leaf is counted once and upperca
     .replace(/<br>(<\/section>)/, "$1");
   assert.equal(countsOf(flattened).codeBreaks, 2);
 });
+
+test("comparePastedHtml ignores inter-tag newlines between block elements while catching real text edits", () => {
+  const withNewlines = '<section><p><span leaf="">第一段</span></p>\n<p><span leaf="">第二段</span></p></section>';
+  const minified = '<section><p><span leaf="">第一段</span></p><p><span leaf="">第二段</span></p></section>';
+  const report = comparePastedHtml(withNewlines, minified);
+  assert.equal(report.textMatch, true);
+  assert.equal(report.status, "pass");
+
+  const mutated = minified.replace("第二段", "改动段");
+  const bad = comparePastedHtml(withNewlines, mutated);
+  assert.equal(bad.textMatch, false);
+  assert.ok(bad.items.some((item) => item.id === "paste:text"));
+});

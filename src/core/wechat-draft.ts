@@ -299,21 +299,45 @@ function hostname(src: string): string {
   }
 }
 
-function normalizeDraftText(value: string): string {
-  return value.replace(/\u200b/g, "").replace(/\s+/g, " ").trim();
+const COMPARABLE_BLOCK_TAGS = new Set([
+  "SECTION", "ARTICLE", "HEADER", "FOOTER", "DIV", "P",
+  "H1", "H2", "H3", "H4", "H5", "H6",
+  "BLOCKQUOTE", "UL", "OL", "LI",
+  "TABLE", "THEAD", "TBODY", "TFOOT", "TR", "TD", "TH",
+  "PRE", "HR",
+]);
+
+function extractComparableText(root: Node): string {
+  const parts: string[] = [];
+  const visit = (node: Node): void => {
+    if (node.nodeType === 3) {
+      parts.push(node.textContent || "");
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const tag = (node as Element).tagName;
+    if (tag === "BR") {
+      parts.push(" ");
+      return;
+    }
+    const isBlock = COMPARABLE_BLOCK_TAGS.has(tag);
+    if (isBlock) parts.push(" ");
+    for (const child of Array.from(node.childNodes)) visit(child);
+    if (isBlock) parts.push(" ");
+  };
+  visit(root);
+  return parts.join("").replace(/\u200b/g, "").replace(/\s+/g, " ").trim();
 }
 
 function findDraftCodeBlocks(doc: Document, isSent: boolean): HTMLElement[] {
   if (isSent) return Array.from(doc.querySelectorAll<HTMLElement>("[data-moliu-code]"));
-  const seen = new Set<HTMLElement>();
   const blocks: HTMLElement[] = [];
   for (const el of Array.from(doc.querySelectorAll<HTMLElement>("[data-moliu-code], pre, section"))) {
-    if (seen.has(el)) continue;
+    if (blocks.some((existing) => existing === el || existing.contains(el))) continue;
     const isCode = el.hasAttribute("data-moliu-code")
       || el.tagName === "PRE"
       || /mono|consolas/i.test(el.style?.fontFamily || "");
     if (!isCode) continue;
-    seen.add(el);
     blocks.push(el);
   }
   return blocks;
@@ -371,7 +395,7 @@ export function compareDraftReadback(sentHtml: string, remoteHtml: string): { is
   const remoteDoc = parser.parseFromString(remoteHtml, "text/html");
   const issues: string[] = [];
 
-  if (normalizeDraftText(sentDoc.body.textContent ?? "") !== normalizeDraftText(remoteDoc.body.textContent ?? "")) {
+  if (extractComparableText(sentDoc.body) !== extractComparableText(remoteDoc.body)) {
     issues.push("正文文字与提交内容不一致");
   }
 

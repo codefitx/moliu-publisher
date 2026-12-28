@@ -165,8 +165,34 @@ export function normalizeText(value: string): string {
   return value.replace(/\u200b/g, "").replace(/\s+/g, " ").trim();
 }
 
+const BLOCK_TAGS = new Set([
+  "SECTION", "ARTICLE", "HEADER", "FOOTER", "DIV", "P",
+  "H1", "H2", "H3", "H4", "H5", "H6",
+  "BLOCKQUOTE", "UL", "OL", "LI",
+  "TABLE", "THEAD", "TBODY", "TFOOT", "TR", "TD", "TH",
+  "PRE", "HR",
+]);
+
 function textOf(html: string): string {
-  return parse(html).body.textContent ?? "";
+  const parts: string[] = [];
+  const visit = (node: Node): void => {
+    if (node.nodeType === 3) {
+      parts.push(node.textContent || "");
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const tag = (node as Element).tagName;
+    if (tag === "BR") {
+      parts.push(" ");
+      return;
+    }
+    const isBlock = BLOCK_TAGS.has(tag);
+    if (isBlock) parts.push(" ");
+    for (const child of Array.from(node.childNodes)) visit(child);
+    if (isBlock) parts.push(" ");
+  };
+  visit(parse(html).body);
+  return parts.join("");
 }
 
 function visualCodeLines(root: HTMLElement): string[] {

@@ -18,3 +18,13 @@ test("narrow sidebar lets the draft button span its own full row", () => {
   assert.match(css, /\.ml-copy-actions\s*>\s*button:not\(\.ml-primary\):not\(\.ml-draft-button\)/);
   assert.match(css, /\.ml-copy-actions\s*>\s*\.ml-draft-button\s*\{[^}]*width:\s*100%/);
 });
+
+test("icon button base rules avoid !important so active toggles and sync button win cleanly", () => {
+  const baseRule = css.match(/\.ml-shell\s+\.ml-icon-button,\s*\.ml-preview-surface\s+\.ml-icon-button\s*\{([^}]*)\}/);
+  assert.ok(baseRule, "expected two-class icon button base rule");
+  assert.doesNotMatch(baseRule[1], /!important/);
+  assert.match(css, /\.ml-shell\s+\.ml-dark-toggle\[aria-pressed=true\]/);
+  assert.match(css, /\.ml-shell\s+\.ml-font-scale-toggle\[aria-pressed=true\]/);
+  assert.match(css, /\.ml-preview-surface\s+\.ml-icon-button\.ml-sync-toggle\s*\{[^}]*min-height:\s*26px/);
+  assert.match(css, /\.ml-modal-controls\s*\{[^}]*flex-wrap:\s*wrap/);
+});

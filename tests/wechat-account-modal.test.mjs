@@ -164,3 +164,19 @@ test("WechatAccountModal clear passes 'clear' to onSaved and discards stale dete
   assert.equal(modal.ipSetting.desc.includes("5.6.7.8"), false);
   assert.match(modal.ipSetting.desc, /IP 加入白名单/);
 });
+
+test("WechatAccountModal clear preserves saved AppID and accountId instead of persisting unsaved form edits", async () => {
+  const savedArgs = [];
+  const plugin = makePlugin(async (appId, accountId, secret, proxy) => {
+    savedArgs.push({ appId, accountId, secret, proxy });
+  });
+  plugin.app = {};
+  const modal = new WechatAccountModal({}, plugin);
+  modal.onOpen();
+  modal.appId = "";
+  modal.accountId = "gh_unsaved";
+  await modal.clear();
+  assert.deepEqual(savedArgs, [
+    { appId: "wx-demo", accountId: "gh_demo", secret: "", proxy: { proxyToken: "" } },
+  ]);
+});

@@ -172,6 +172,7 @@ export class EditorialWorkspaceView extends ItemView {
       finishDraftPersist: (version, saved) => this.finishDraftPersist(version, saved),
       saveDraftForPath: (path, draft) => this.saveDraftRecord(path, draft),
       updateActions: () => this.updateActions(),
+      onCoverUpdated: () => this.renderCardPreview(),
       markPreflightStaleAndSchedule: () => {
         this.preflightStale = true;
         this.preflight.schedule();
@@ -465,7 +466,14 @@ export class EditorialWorkspaceView extends ItemView {
       onLayoutChange: (layout) => {
         this.previewLayout = layout;
         this.app.workspace.requestSaveLayout();
-        if (this.article) this.surface?.render(this.article.html, getPublisherTheme(this.draft.theme).styles.body, this.draft);
+        if (this.article) {
+      this.surface?.render(this.article.html, getPublisherTheme(this.draft.theme).styles.body, this.draft, true, () => {
+        if (!this.closed && this.syncScroll && this.previewMode !== "cards") {
+          this.bindEditorScroll();
+          if (this.editorScroller && this.editorScroller.scrollTop > 0) this.syncPreviewToEditor();
+        }
+      });
+    }
       },
       onSyncScrollToggle: () => this.setSyncScroll(!this.syncScroll),
     });
@@ -764,7 +772,10 @@ export class EditorialWorkspaceView extends ItemView {
     this.syncScroll = enabled;
     this.surface?.setSyncScroll?.(enabled);
     if (persist) this.app.workspace.requestSaveLayout();
-    if (enabled) this.syncPreviewToEditor();
+    if (enabled) {
+      this.bindEditorScroll();
+      this.syncPreviewToEditor();
+    }
   }
   private renderCardPreview(): void {
     if (!this.surface?.renderCards) return;
@@ -882,7 +893,14 @@ export class EditorialWorkspaceView extends ItemView {
       this.renderCardPreview();
       return;
     }
-    if (this.article) this.surface?.render(this.article.html, getPublisherTheme(this.draft.theme).styles.body, this.draft);
+    if (this.article) {
+      this.surface?.render(this.article.html, getPublisherTheme(this.draft.theme).styles.body, this.draft, true, () => {
+        if (!this.closed && this.syncScroll && this.previewMode !== "cards") {
+          this.bindEditorScroll();
+          if (this.editorScroller && this.editorScroller.scrollTop > 0) this.syncPreviewToEditor();
+        }
+      });
+    }
   }
   private renderCurrentArticle(): void {
     if (!this.article) return;

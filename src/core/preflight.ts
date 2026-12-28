@@ -76,6 +76,7 @@ export function preflightHash(input: PreflightInput): string {
     input.author,
     input.hasCover ? "cover" : "",
     input.coverReady ? "ready" : "",
+    input.bodyTitleRepeated ? "repeat-title" : "",
     input.markdown,
     input.html,
     input.images.map((image) => `${image.number}:${image.kind}:${image.issue ?? ""}:${image.optimizedBytes ?? image.originalBytes ?? ""}:${image.width ?? ""}`).join("|"),

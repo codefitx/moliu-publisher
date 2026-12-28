@@ -460,6 +460,7 @@ export default class EditorialPublisherPlugin extends Plugin {
 class EditorialSettingTab extends PluginSettingTab {
   constructor(app: App, private publisher: EditorialPublisherPlugin) { super(app, publisher); }
   private saved = true;
+  private pendingImageOptimizationNotify = false;
   private suppressHostUpdateUntil = 0;
   private pendingRefresh = false;
   private disposed = false;
@@ -505,6 +506,7 @@ class EditorialSettingTab extends PluginSettingTab {
   dispose(): void {
     this.disposed = true;
     this.pendingRefresh = false;
+    this.pendingImageOptimizationNotify = false;
     this.suppressHostUpdateUntil = 0;
     this.cancelFocusOutTimer();
     this.focusOutEl?.removeEventListener?.("focusout", this.handleFocusOut);
@@ -568,18 +570,24 @@ class EditorialSettingTab extends PluginSettingTab {
   }
   getControlValue(key: string): unknown { return this.publisher.settings[key as keyof PublisherSettings]; }
   async setControlValue(key: string, value: unknown): Promise<void> {
+    const imageOptChanged = key === "imageOptimization";
     this.publisher.settings = readSettings({ ...this.publisher.settings, [key]: value });
     try { await this.publisher.persist({ throwOnUnloaded: true }); this.saved = true; }
-    catch (error) { this.saved = false; new Notice("设置未保存，请重试。"); throw error; }
-    finally { if (key === "footerEnabled" || !this.saved) { this.forceUpdate(); } }
-    if (key === "imageOptimization") {
-      this.publisher.notifySettingsChanged(true);
+    catch (error) {
+      this.saved = false;
+      if (imageOptChanged) this.pendingImageOptimizationNotify = true;
+      new Notice("设置未保存，请重试。");
+      throw error;
     }
+    finally { if (key === "footerEnabled" || !this.saved) { this.forceUpdate(); } }
+    const notifyImageOpt = imageOptChanged || this.pendingImageOptimizationNotify;
+    this.pendingImageOptimizationNotify = false;
+    this.publisher.notifySettingsChanged(notifyImageOpt);
   }
   getSettingDefinitions(): SettingDefinitionItem[] {
     return [
       { name: "墨流 · Moliu Publisher", desc: "默认值用于新建排版。已有文章不受影响。" },
-      { name: this.saved ? "设置自动保存" : "设置未保存", desc: this.saved ? "修改后立即保存到本库。" : "点击重试，当前修改仍保留。", action: () => { void this.publisher.persist({ throwOnUnloaded: true }).then(() => { this.saved = true; this.forceUpdate(); }).catch(() => new Notice("设置仍未保存，请检查磁盘空间。")); } },
+      { name: this.saved ? "设置自动保存" : "设置未保存", desc: this.saved ? "修改后立即保存到本库。" : "点击重试，当前修改仍保留。", action: () => { void this.publisher.persist({ throwOnUnloaded: true }).then(() => { this.saved = true; const notifyImageOpt = this.pendingImageOptimizationNotify; this.pendingImageOptimizationNotify = false; this.forceUpdate(); this.publisher.notifySettingsChanged(notifyImageOpt); }).catch(() => new Notice("设置仍未保存，请检查磁盘空间。")); } },
       { type: "group", heading: "文章默认值", items: [
         { name: "公众号名称", desc: "用于阅读模拟和封面；正文默认不添加。发布时以微信登录账号为准。", control: { type: "text", key: "accountName", defaultValue: "", placeholder: "留空不显示" } },
         { name: "默认作者", desc: "可单独复制到公众号作者栏，不自动写入正文。", control: { type: "text", key: "authorName", defaultValue: "", placeholder: "选填" } },
