@@ -5,7 +5,7 @@ import { DEFAULT_SETTINGS } from '../src/types.ts';
 import { newDraft, readDraft } from '../src/core/drafts.ts';
 import { extractTitle, hasTitleHeading, stripTitle, renderDocument, plainTextFromHtml } from '../src/core/markdown.ts';
 import { publisherThemes } from '../src/themes/index.ts';
-import { readingDocument } from '../src/ui/reading-document.ts';
+import { readingDocument, scaleHtmlFontSizes } from '../src/ui/reading-document.ts';
 
 const { window } = new JSDOM('');
 globalThis.DOMParser = window.DOMParser;
@@ -26,8 +26,9 @@ test('all themes separate native metadata from body HTML and text while preservi
     assert.equal(preview.querySelector('.wechat-meta').textContent, '作者姓名账号标识');
     assert.equal(preview.querySelectorAll('h1').length, 1);
     assert.equal(preview.querySelector('img').getAttribute('src'), 'https://example.com/image.png');
-    assert.equal(preview.querySelector('body>section').outerHTML, new JSDOM(body).window.document.body.innerHTML);
-    assert.doesNotMatch(body, /wechat-heading|微信文章信息/);
+    assert.equal(preview.querySelector('.wechat-content>section').outerHTML, new JSDOM(body).window.document.body.innerHTML);
+    assert.equal(preview.querySelector('.wechat-content>section').style.padding, '0px');
+    assert.doesNotMatch(body, /wechat-heading|wechat-content|微信文章信息/);
   }
 });
 
@@ -84,4 +85,34 @@ test('the phone preview hides its scrollbar while the web preview keeps a thin o
   const scrollbar = (html) => /scrollbar-width:(\w+)/.exec(html)[1];
   assert.equal(scrollbar(readingDocument('<section>正文</section>', '', meta)), 'thin');
   assert.equal(scrollbar(readingDocument('<section>正文</section>', '', meta, '', 'none')), 'none');
+});
+
+test('readingDocument supports dark preview chrome and injected mp-darkmode CSS', () => {
+  const meta = { title: '深色预览', author: '作者', account: '账号' };
+  const html = readingDocument('<section class="js_darkmode__0">正文</section>', '', meta, '', 'none', {
+    dark: true,
+    darkCss: 'html.data_color_scheme_dark .js_darkmode__0{background-color:#191919!important}',
+  });
+  const doc = new JSDOM(html).window.document;
+  assert.equal(doc.documentElement.classList.contains('data_color_scheme_dark'), true);
+  assert.match(doc.querySelector('style').textContent, /js_darkmode__0/);
+  assert.equal(doc.querySelector('.wechat-content > section').textContent, '正文');
+});
+
+test('scaleHtmlFontSizes and readingDocument support large-text simulation and first-screen fold line', () => {
+  const scaled = scaleHtmlFontSizes('<p style="font-size:16px;line-height:1.8"><span style="font-size:0.88em">code</span></p>', 1.3);
+  assert.match(scaled, /font-size:\s*20\.8px/);
+  assert.match(scaled, /font-size:\s*0\.88em/);
+  assert.equal(scaleHtmlFontSizes('<p style="font-size:16px">unchanged</p>', 1), '<p style="font-size:16px">unchanged</p>');
+
+  const html = readingDocument('<section>正文</section>', '', { title: 'T', author: '', account: '' }, '', 'none', {
+    fontScale: 1.3,
+    foldHeight: 720,
+  });
+  assert.match(html, /font-size:28\.6px/);
+  assert.match(html, /top:720px/);
+  assert.match(html, /首屏参考线/);
+
+  const noFold = readingDocument('<section>正文</section>', '', { title: 'T', author: '', account: '' });
+  assert.doesNotMatch(noFold, /wechat-fold|首屏参考线/);
 });

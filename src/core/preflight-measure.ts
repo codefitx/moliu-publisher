@@ -79,7 +79,7 @@ function articleRoot(wrapper: HTMLElement): HTMLElement {
 function createArticle(html: string, bodyStyle: string): HTMLElement {
   const parsed = new DOMParser().parseFromString(html, "text/html");
   const wrapper = document.createElement("div");
-  wrapper.style.cssText = `width:100%;box-sizing:border-box;${bodyStyle}`;
+  wrapper.style.cssText = `width:100%;box-sizing:border-box;${bodyStyle};padding:0 20px;`;
   wrapper.append(...Array.from(parsed.body.childNodes));
   return wrapper;
 }
@@ -230,6 +230,55 @@ function nextFrame(): Promise<void> {
   // A timeout is enough: measuring forces layout synchronously. Requesting an
   // animation frame would stall when the Obsidian window is occluded.
   return new Promise((resolve) => { window.setTimeout(resolve, 0); });
+}
+
+/** Converts article HTML with WeChat's official `mp-darkmode` algorithm without touching the host DOM. */
+export function renderWechatDarkPreview(html: string, bodyStyle: string): Promise<{ html: string; css: string } | null> {
+  const task = measurementQueue.then(() => renderWechatDarkPreviewNow(html, bodyStyle));
+  measurementQueue = task.then(() => undefined, () => undefined);
+  return task;
+}
+
+async function renderWechatDarkPreviewNow(html: string, bodyStyle: string): Promise<{ html: string; css: string } | null> {
+  if (typeof document === "undefined" || !document.body) return null;
+  const api = await loadDarkmode();
+  if (!api) return null;
+  const host = document.createElement("div");
+  host.setAttribute("aria-hidden", "true");
+  host.setAttribute("inert", "");
+  host.style.cssText = `${HOST_STYLE}width:${DARK_WIDTH}px;`;
+  const wrapper = createArticle(html, bodyStyle);
+  host.append(wrapper);
+  document.body.append(host);
+  const root = document.documentElement;
+  const body = document.body;
+  const rootAttributes = snapshotAttributes(root);
+  const bodyAttributes = snapshotAttributes(body);
+  const previousStyles = new Set(document.querySelectorAll("style"));
+  const nodes = [...host.querySelectorAll<HTMLElement>("*")];
+  try {
+    api.run(nodes, {
+      mode: "dark",
+      needJudgeFirstPage: false,
+      defaultDarkTextColor: "#989898",
+      container: host,
+    }, host);
+    const css = [...document.querySelectorAll("style")]
+      .filter((style) => !previousStyles.has(style) && style.id.startsWith("js_darkmode_style__"))
+      .map((style) => style.textContent ?? "")
+      .join("\n");
+    return { html: wrapper.innerHTML, css };
+  } catch {
+    return null;
+  } finally {
+    try { api.reset?.(nodes); } catch { /* cleanup must not mask a result */ }
+    for (const style of document.querySelectorAll("style")) {
+      if (!previousStyles.has(style) && style.id.startsWith("js_darkmode_style__")) style.remove();
+    }
+    restoreAttributes(root, rootAttributes);
+    restoreAttributes(body, bodyAttributes);
+    host.remove();
+  }
 }
 
 function loadDarkmode(): Promise<DarkmodeApi | null> {

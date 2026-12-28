@@ -50,6 +50,7 @@ export interface WechatDraftRecord {
   title: string;
   thumbMediaId: string;
   updateTime: number;
+  content?: string;
 }
 
 export class WechatApiError extends Error {
@@ -249,6 +250,7 @@ export class WechatClient {
       title: first.title,
       thumbMediaId: first.thumb_media_id,
       updateTime: typeof data.update_time === "number" && Number.isFinite(data.update_time) ? data.update_time : 0,
+      ...(typeof first.content === "string" ? { content: first.content } : {}),
     };
   }
 

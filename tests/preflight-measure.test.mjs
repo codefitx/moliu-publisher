@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
-import { measurePreflight } from "../src/core/preflight-measure.ts";
+import { measurePreflight, renderWechatDarkPreview } from "../src/core/preflight-measure.ts";
 
 test("measurement is inert without a DOM", async () => {
   assert.deepEqual(await measurePreflight("<section><p>正文</p></section>", ""), []);
@@ -12,6 +12,8 @@ test("measurePreflight parses the HTML document only once across widths and dark
   const prev = {
     document: globalThis.document,
     window: globalThis.window,
+    self: globalThis.self,
+    SVGElement: globalThis.SVGElement,
     DOMParser: globalThis.DOMParser,
     getComputedStyle: globalThis.getComputedStyle,
     NodeFilter: globalThis.NodeFilter,
@@ -26,6 +28,8 @@ test("measurePreflight parses the HTML document only once across widths and dark
   Object.assign(globalThis, {
     document: dom.window.document,
     window: dom.window,
+    self: dom.window,
+    SVGElement: dom.window.SVGElement,
     DOMParser: dom.window.DOMParser,
     getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
     NodeFilter: dom.window.NodeFilter,
@@ -49,6 +53,8 @@ test("dark-mode contrast measurement isolates background from host document.body
   const prev = {
     document: globalThis.document,
     window: globalThis.window,
+    self: globalThis.self,
+    SVGElement: globalThis.SVGElement,
     DOMParser: globalThis.DOMParser,
     getComputedStyle: globalThis.getComputedStyle,
     NodeFilter: globalThis.NodeFilter,
@@ -57,6 +63,8 @@ test("dark-mode contrast measurement isolates background from host document.body
   Object.assign(globalThis, {
     document: dom.window.document,
     window: dom.window,
+    self: dom.window,
+    SVGElement: dom.window.SVGElement,
     DOMParser: dom.window.DOMParser,
     getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
     NodeFilter: dom.window.NodeFilter,
@@ -121,6 +129,43 @@ test("measurePreflight awaits data: image decode() before checking image width o
     assert.ok(issues.some((issue) => issue.id === "layout:overflow:320"));
   } finally {
     dom.window.HTMLElement.prototype.getBoundingClientRect = origRect;
+    for (const [key, value] of Object.entries(prev)) {
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+    }
+    dom.window.close();
+  }
+});
+
+test("renderWechatDarkPreview converts HTML with mp-darkmode CSS without leaking host styles", async () => {
+  const dom = new JSDOM("<!doctype html><html><head></head><body></body></html>");
+  const prev = {
+    document: globalThis.document,
+    window: globalThis.window,
+    self: globalThis.self,
+    SVGElement: globalThis.SVGElement,
+    DOMParser: globalThis.DOMParser,
+    getComputedStyle: globalThis.getComputedStyle,
+    NodeFilter: globalThis.NodeFilter,
+    HTMLElement: globalThis.HTMLElement,
+  };
+  Object.assign(globalThis, {
+    document: dom.window.document,
+    window: dom.window,
+    self: dom.window,
+    SVGElement: dom.window.SVGElement,
+    DOMParser: dom.window.DOMParser,
+    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+    NodeFilter: dom.window.NodeFilter,
+    HTMLElement: dom.window.HTMLElement,
+  });
+  try {
+    const converted = await renderWechatDarkPreview('<section style="background-color:#fff;color:#333"><p style="color:#333">正文</p></section>', "");
+    assert.ok(converted, "expected converted dark preview result");
+    assert.match(converted.html, /js_darkmode__/);
+    assert.match(converted.css, /js_darkmode__/);
+    assert.equal(dom.window.document.querySelectorAll('style[id^="js_darkmode_style__"]').length, 0);
+  } finally {
     for (const [key, value] of Object.entries(prev)) {
       if (value === undefined) delete globalThis[key];
       else globalThis[key] = value;

@@ -3,7 +3,7 @@ if (typeof globalThis.window === "undefined") globalThis.window = globalThis;
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
-import { draftDigest, draftDigestFromBody, prepareDraft, remoteImageHosts, remoteImageProblem, savePreparedDraft } from "../src/core/wechat-draft.ts";
+import { compareDraftReadback, draftDigest, draftDigestFromBody, prepareDraft, remoteImageHosts, remoteImageProblem, savePreparedDraft } from "../src/core/wechat-draft.ts";
 import { renderDocumentOutput } from "../src/core/markdown.ts";
 import { WechatApiError } from "../src/core/wechat-api.ts";
 
@@ -460,4 +460,44 @@ test("prepareDraft updates data-w for resized local images and transferred remot
     globalThis.createImageBitmap = prevBitmap;
     globalThis.createEl = prevCreateEl;
   }
+});
+
+test("compareDraftReadback passes when data-moliu-* attrs are stripped, and flags real mutations", () => {
+  const sent = [
+    '<section style="color:#333;padding:0">',
+    '<p style="font-size:16px">正文 <a href="https://example.com" style="color:#653428">链接</a></p>',
+    '<img src="https://mmbiz.qpic.cn/1.png" data-w="800" style="width:100%">',
+    '<table style="width:100%"><tr><td style="padding:8px">A</td></tr></table>',
+    '<section data-moliu-code="" style="font-family:monospace;background:#20252a;color:#eee">',
+    '<p data-moliu-code-line="" style="margin:0"><span leaf="" style="color:inherit">def f():</span></p>',
+    '<p data-moliu-code-line="" style="margin:0;padding-left:2.4em;text-indent:-2.4em"><span leaf="" style="color:inherit">\u00a0\u00a0\u00a0\u00a0return 1</span></p>',
+    '</section>',
+    '</section>',
+  ].join("");
+
+  // Equivalent HTML after WeChat strips data-moliu-* attributes.
+  const equivalent = sent.replace(/\sdata-moliu-[a-z-]+=""/g, "");
+  assert.deepEqual(compareDraftReadback(sent, equivalent).issues, []);
+
+  // Stripped negative text-indent on code lines.
+  const noNegIndent = equivalent.replace("text-indent:-2.4em", "text-indent:0");
+  assert.ok(compareDraftReadback(sent, noNegIndent).issues.some((s) => /负 text-indent/.test(s)));
+
+  // Collapsed NBSP indent, missing image, missing table, stripped link.
+  const mutated = [
+    '<section style="color:#333">',
+    '<p>正文 <a>链接</a></p>',
+    '<section style="font-family:monospace"><p style="margin:0">def f():</p><p style="margin:0;text-indent:-2.4em">return 1</p></section>',
+    '</section>',
+  ].join("");
+  const issues = compareDraftReadback(sent, mutated).issues;
+  assert.ok(issues.some((s) => /图片/.test(s)));
+  assert.ok(issues.some((s) => /表格/.test(s)));
+  assert.ok(issues.some((s) => /代码缩进/.test(s)));
+  assert.ok(issues.some((s) => /外链/.test(s)));
+
+  // WeChat lazy-load data-src should pass; missing both src and data-src should fail.
+  const lazySent = '<section><img src="https://mmbiz.qpic.cn/1.png"></section>';
+  assert.deepEqual(compareDraftReadback(lazySent, '<section><img data-src="https://mmbiz.qpic.cn/1.png"></section>').issues, []);
+  assert.ok(compareDraftReadback(lazySent, "<section><img></section>").issues.some((s) => /图片/.test(s)));
 });

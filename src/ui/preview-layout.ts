@@ -1,4 +1,4 @@
-export type PreviewMode = "web" | "iphone" | "android";
+export type PreviewMode = "web" | "iphone" | "android" | "cards";
 export type PreviewLayout = "reading" | "device";
 
 export interface DeviceGeometry {

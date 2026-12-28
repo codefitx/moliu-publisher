@@ -181,3 +181,63 @@ test("executeDraftSave forwards snapshotted apiBaseUrl/proxyToken and reports lo
   assert.deepEqual(overrideCalls, [{ path: file.path, mediaId: "DRAFT_MEDIA_ID" }]);
   assert.deepEqual(persistResults, [true, false, true]);
 });
+
+test("executeDraftSave compares draft/get content and warns when WeChat modifies structure", async () => {
+  globalThis.__moliuDraftNotices = [];
+  const file = { path: "notes/readback.md", basename: "readback" };
+  const coverFile = { path: "covers/hero.png", basename: "hero" };
+  const draft = {
+    title: "测试标题", titleEdited: false, author: "", account: "", label: "", number: "",
+    theme: "editorial", showTitle: false, showAccount: false, bodySignature: "",
+    footerEnabled: false, footerText: "", coverTitle: "测试标题", coverEdited: false,
+    coverPath: coverFile.path, legacyDecorations: false, draftMediaId: "", draftAppId: "", draftUpdatedAt: 0,
+  };
+  let remoteContent = '<section><p>正文</p><a href="https://example.com">链接</a></section>';
+  const plugin = {
+    drafts: {},
+    getWechatClient: () => ({
+      async uploadCover() { return "COVER_MEDIA_ID"; },
+      async createDraft() { return "DRAFT_MEDIA_ID"; },
+      async getDraft() { return { title: "测试标题", thumbMediaId: "COVER_MEDIA_ID", updateTime: 1, content: remoteContent }; },
+    }),
+    getWechatCoverMediaId: () => "",
+    cacheWechatCoverMedia: () => {},
+    async persist() {},
+    async saveArticleDraft(path, value) { plugin.drafts[path] = value; },
+  };
+  const app = {
+    vault: {
+      readBinary: async () => new Uint8Array([1, 2, 3]).buffer,
+      getFileByPath: (path) => (path === file.path ? file : coverFile),
+    },
+  };
+  const opts = {
+    app,
+    plugin,
+    job: {
+      article: {
+        title: "测试标题", hasSourceTitle: true, markdown: "正文",
+        html: '<section><p>正文</p><a href="https://example.com">链接</a></section>',
+        plainText: "正文 链接",
+        assets: [], images: [], imageSources: {},
+      },
+      file,
+      draft,
+      coverFile,
+      appId: "wx-demo",
+      secret: "sec-demo",
+    },
+    createNew: true,
+    isCurrentFile: () => true,
+    getCurrentDraft: () => draft,
+    onUpdateCurrentDraft: () => {},
+  };
+
+  await executeDraftSave(opts);
+  assert.ok(globalThis.__moliuDraftNotices.some((msg) => /已核对标题、封面与正文结构一致/.test(msg)));
+
+  globalThis.__moliuDraftNotices = [];
+  remoteContent = "<section><p>正文</p><a>链接</a></section>";
+  await executeDraftSave(opts);
+  assert.ok(globalThis.__moliuDraftNotices.some((msg) => /部分外链被微信移除或降级/.test(msg)));
+});

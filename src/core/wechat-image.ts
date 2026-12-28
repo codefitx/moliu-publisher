@@ -16,6 +16,7 @@ export async function normalizeWechatImage(
   mime: string,
   limit = WECHAT_IMAGE_LIMIT,
   preset: ImageOptimizationPreset = "off",
+  matteColor?: string,
 ): Promise<NormalizedWechatImage> {
   const result = await optimizeImage(bytes, mime, {
     preset,
@@ -23,6 +24,7 @@ export async function normalizeWechatImage(
     maxWidth: limit === WECHAT_COVER_LIMIT ? 1800 : undefined,
     allowAnimatedGif: false,
     forceWechatFormat: true,
+    matteColor,
   });
   return {
     bytes: result.bytes,

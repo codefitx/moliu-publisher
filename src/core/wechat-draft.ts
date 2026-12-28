@@ -20,6 +20,7 @@ export interface DraftSource extends DraftCoverSource {
   plainText: string;
   bodyPlainText?: string;
   images: ArticleImage[];
+  imageMatte?: string;
   cachedCoverMediaId?: (hash: string) => string;
   fetchRemoteImage?: (url: string) => Promise<RemoteImage>;
 }
@@ -134,7 +135,7 @@ export async function prepareDraft(source: DraftSource): Promise<DraftPrepared> 
             alreadyPrepared && (mime === "image/png" || mime === "image/jpeg") && decoded.bytes.byteLength < WECHAT_IMAGE_LIMIT
               ? "off"
               : (source.imageOptimization ?? "off");
-          const normalized = await normalizeWechatImage(decoded.bytes, mime, undefined, effectivePreset);
+          const normalized = await normalizeWechatImage(decoded.bytes, mime, undefined, effectivePreset, source.imageMatte);
           if (normalized.transformed) transformedCount += 1;
           const url = await source.client.uploadContentImage(normalized.bytes, normalized.mime);
           entry = { url, width: normalized.width };
@@ -164,7 +165,7 @@ export async function prepareDraft(source: DraftSource): Promise<DraftPrepared> 
         source.onProgress?.(`正在转存并上传正文图片 ${uploadedCount + 1}/${uploadTotal}`);
         try {
           const remote = await source.fetchRemoteImage(remoteUrl);
-          const normalized = await normalizeWechatImage(new Uint8Array(remote.bytes), remote.mime, undefined, source.imageOptimization ?? "off");
+          const normalized = await normalizeWechatImage(new Uint8Array(remote.bytes), remote.mime, undefined, source.imageOptimization ?? "off", source.imageMatte);
           if (normalized.transformed) transformedCount += 1;
           const url = await source.client.uploadContentImage(normalized.bytes, normalized.mime);
           entry = { url, width: normalized.width };
@@ -296,4 +297,125 @@ function hostname(src: string): string {
   } catch {
     return "";
   }
+}
+
+function normalizeDraftText(value: string): string {
+  return value.replace(/\u200b/g, "").replace(/\s+/g, " ").trim();
+}
+
+function findDraftCodeBlocks(doc: Document, isSent: boolean): HTMLElement[] {
+  if (isSent) return Array.from(doc.querySelectorAll<HTMLElement>("[data-moliu-code]"));
+  const seen = new Set<HTMLElement>();
+  const blocks: HTMLElement[] = [];
+  for (const el of Array.from(doc.querySelectorAll<HTMLElement>("[data-moliu-code], pre, section"))) {
+    if (seen.has(el)) continue;
+    const isCode = el.hasAttribute("data-moliu-code")
+      || el.tagName === "PRE"
+      || /mono|consolas/i.test(el.style?.fontFamily || "");
+    if (!isCode) continue;
+    seen.add(el);
+    blocks.push(el);
+  }
+  return blocks;
+}
+
+function visualCodeLines(root: HTMLElement): string[] {
+  const lines: string[] = [""];
+  const visit = (node: Node): void => {
+    if (node.nodeType === 3) {
+      lines[lines.length - 1] += node.textContent || "";
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    if ((node as Element).tagName === "BR") {
+      lines.push("");
+      return;
+    }
+    for (const child of Array.from(node.childNodes)) visit(child);
+  };
+  visit(root);
+  return lines;
+}
+
+function measureCodeMetrics(blocks: HTMLElement[]): { lines: number; indent: number; negIndent: number } {
+  let lines = 0;
+  let indent = 0;
+  let negIndent = 0;
+  for (const block of blocks) {
+    const lineEls = Array.from(block.querySelectorAll<HTMLElement>("[data-moliu-code-line], p"));
+    const roots = lineEls.length ? lineEls : [block];
+    const structural = Math.max(0, lineEls.length - 1);
+    const extraBreaks = Array.from(block.querySelectorAll("br")).filter((br) => {
+      const line = br.closest("[data-moliu-code-line], p");
+      return !(line && block.contains(line) && !(line.textContent || "").trim() && line.querySelectorAll("br").length === 1);
+    }).length;
+    lines += structural + extraBreaks;
+    for (const root of roots) {
+      for (const text of visualCodeLines(root)) {
+        const leading = /^\u00a0+/.exec(text)?.[0].length ?? 0;
+        indent += leading;
+      }
+      if ((root.style?.textIndent || "").trim().startsWith("-")) negIndent += 1;
+    }
+  }
+  return { lines, indent, negIndent };
+}
+
+/**
+ * Compares the HTML submitted to `draft/add` or `draft/update` with the HTML
+ * echoed back by `draft/get` so WeChat sanitizer changes surface right away.
+ */
+export function compareDraftReadback(sentHtml: string, remoteHtml: string): { issues: string[] } {
+  const parser = new DOMParser();
+  const sentDoc = parser.parseFromString(sentHtml, "text/html");
+  const remoteDoc = parser.parseFromString(remoteHtml, "text/html");
+  const issues: string[] = [];
+
+  if (normalizeDraftText(sentDoc.body.textContent ?? "") !== normalizeDraftText(remoteDoc.body.textContent ?? "")) {
+    issues.push("正文文字与提交内容不一致");
+  }
+
+  const sentImgs = sentDoc.querySelectorAll("img");
+  const remoteImgs = Array.from(remoteDoc.querySelectorAll("img"));
+  if (remoteImgs.length < sentImgs.length || remoteImgs.some((img) => !(img.getAttribute("src") || img.getAttribute("data-src") || "").trim())) {
+    issues.push("图片数量减少或地址丢失");
+  }
+
+  if (remoteDoc.querySelectorAll("table").length < sentDoc.querySelectorAll("table").length) {
+    issues.push("表格缺失");
+  }
+
+  const sentCodeBlocks = findDraftCodeBlocks(sentDoc, true);
+  if (sentCodeBlocks.length > 0) {
+    const remoteCodeBlocks = findDraftCodeBlocks(remoteDoc, false);
+    if (remoteCodeBlocks.length < sentCodeBlocks.length) {
+      issues.push("代码块数量减少");
+    } else {
+      const sentMetrics = measureCodeMetrics(sentCodeBlocks);
+      const remoteMetrics = measureCodeMetrics(remoteCodeBlocks);
+      if (remoteMetrics.lines < sentMetrics.lines) {
+        issues.push("代码换行减少");
+      }
+      if (sentMetrics.indent > 0 && remoteMetrics.indent < sentMetrics.indent) {
+        issues.push("代码缩进减少");
+      }
+      if (sentMetrics.negIndent > 0 && remoteMetrics.negIndent === 0) {
+        issues.push("微信移除了代码悬挂缩进（负 text-indent），请核对代码缩进");
+      }
+    }
+  }
+
+  const sentStyled = sentDoc.querySelectorAll("[style]").length;
+  const remoteStyled = remoteDoc.querySelectorAll("[style]").length;
+  if (sentStyled > 0 && remoteStyled < sentStyled * 0.7) {
+    issues.push("部分内联样式被微信精简");
+  }
+
+  const sentLinks = sentDoc.querySelectorAll("a[href]").length;
+  const remoteLinks = remoteDoc.querySelectorAll("a[href]").length;
+  if (sentLinks > 0 && remoteLinks < sentLinks) {
+    issues.push("部分外链被微信移除或降级");
+  }
+
+  return { issues };
 }

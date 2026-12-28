@@ -675,3 +675,41 @@ test("downscaled PNG tries canvas.toBlob('image/png') when quantized PNG-8 is la
   assert.equal(res.width, 1440);
   assert.equal(res.bytes.byteLength, 100 * 1024);
 });
+
+test("matteColor fills canvas with the theme matte instead of white when flattening to JPEG", async () => {
+  const fills = [];
+  const raw = makePngHeader(1200, 800, 1200 * 1024, 6);
+  globalThis.createImageBitmap = async () => ({ width: 1200, height: 800, close() {} });
+  globalThis.createEl = () => ({
+    width: 0,
+    height: 0,
+    getContext: () => ({
+      imageSmoothingEnabled: true,
+      imageSmoothingQuality: "high",
+      drawImage() {},
+      clearRect() {},
+      fillRect() {},
+      set fillStyle(v) { fills.push(v); },
+      get fillStyle() { return fills.at(-1) ?? ""; },
+      getImageData: (_x, _y, w, h) => {
+        // Photographic noise -> preferPng = false -> JPEG path.
+        const data = new Uint8ClampedArray(w * h * 4);
+        let seed = 42;
+        for (let i = 0; i < data.length; i += 4) {
+          seed = (seed * 1664525 + 1013904223) >>> 0;
+          data[i] = seed & 0xff;
+          data[i + 1] = (seed >>> 8) & 0xff;
+          data[i + 2] = (seed >>> 16) & 0xff;
+          data[i + 3] = 255;
+        }
+        return { data };
+      },
+    }),
+    toBlob(resolve, mime) {
+      resolve(new Blob([new Uint8Array(150 * 1024)], { type: mime }));
+    },
+  });
+  const res = await optimizeImage(raw, "image/png", { preset: "wechat-hd", matteColor: "#efede7" });
+  assert.equal(res.mime, "image/jpeg");
+  assert.deepEqual(fills, ["#efede7"]);
+});

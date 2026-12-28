@@ -379,7 +379,9 @@ function hardenCodeBlocks(article: HTMLElement, styles: Record<string, string>):
       preserveCodeWhitespace(line);
       // Where a long line wraps, its continuation starts under the line's own
       // indentation instead of at the margin, where it would read as new code.
-      const hang = codeHang(leadingIndent(line.textContent || ""));
+      const text = line.textContent || "";
+      const indent = leadingIndent(text);
+      const hang = indent > 0 && indent < text.length ? codeHang(indent) : "";
       if (hang) {
         line.style.paddingLeft = hang;
         line.style.textIndent = `-${hang}`;

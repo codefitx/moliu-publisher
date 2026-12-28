@@ -3,8 +3,9 @@ import type EditorialPublisherPlugin from "../main";
 import type { ArticleDraft, PreparedArticle } from "../types";
 import { draftMediaIdForAccount } from "../core/drafts";
 import { imageMime } from "../core/media";
+import { getPublisherTheme } from "../themes";
 import { normalizeWechatApiBaseUrl, wechatApiHostLabel, WechatApiError } from "../core/wechat-api";
-import { prepareDraft, remoteImageHosts, savePreparedDraft, uploadDraftCover } from "../core/wechat-draft";
+import { compareDraftReadback, prepareDraft, remoteImageHosts, savePreparedDraft, uploadDraftCover } from "../core/wechat-draft";
 import { fetchRemoteImage } from "../core/wechat-remote-image";
 import type { DraftSummary } from "./draft-confirm-modal";
 
@@ -80,6 +81,7 @@ export async function executeDraftSave(options: DraftSaveOptions): Promise<void>
       plainText: article.plainText,
       bodyPlainText: article.bodyPlainText,
       images: article.images,
+      imageMatte: getPublisherTheme(draft.theme).imageMatte,
       coverBytes,
       coverMime,
       client,
@@ -112,8 +114,19 @@ export async function executeDraftSave(options: DraftSaveOptions): Promise<void>
     let readbackNote = "已核对标题和封面";
     try {
       const remote = await client.getDraft(mediaId);
+      const mismatch: string[] = [];
       if (remote.title !== saved.prepared.article.title || remote.thumbMediaId !== saved.prepared.coverMediaId) {
-        readbackNote = "微信返回的标题或封面与本次提交不一致，请到后台核对";
+        mismatch.push("微信返回的标题或封面与本次提交不一致");
+      }
+      const hasRemoteContent = typeof remote.content === "string" && Boolean(remote.content.trim());
+      if (hasRemoteContent) {
+        const readback = compareDraftReadback(saved.prepared.article.content, remote.content!);
+        mismatch.push(...readback.issues);
+      }
+      if (mismatch.length) {
+        readbackNote = `${mismatch.slice(0, 3).join("；")}，请到后台核对`;
+      } else if (hasRemoteContent) {
+        readbackNote = "已核对标题、封面与正文结构一致";
       }
     } catch (error) {
       readbackNote = `保存后核对失败：${error instanceof Error ? error.message : String(error)}`;

@@ -3,7 +3,8 @@ import type EditorialPublisherPlugin from "../main";
 import type { ArticleDraft, ArticleImage, PreparedArticle } from "../types";
 import { prepareArticle } from "../core/article";
 import { copyPlainText, copyRichText } from "../core/clipboard";
-import { remoteImageProblem } from "../core/wechat-draft";
+import { draftDigest, draftDigestFromBody, remoteImageProblem } from "../core/wechat-draft";
+import { computePreviewScrollTop, extractTopLevelHeadingLines, rawLineToBodyLine } from "../core/sync-scroll";
 import { estimateDraftHtmlSize, normalizeWechatApiBaseUrl } from "../core/wechat-api";
 import { imageLocation, imageSummary } from "../core/image-handoff";
 import { formatBytes, type LocalImagePlanItem } from "../core/local-image-optimize";
@@ -15,7 +16,7 @@ import { PasteCheckModal } from "./paste-check-modal";
 import { DraftConfirmModal } from "./draft-confirm-modal";
 import { WechatAccountModal } from "./wechat-account-modal";
 import { buildDraftSummary, executeDraftSave, type DraftJob } from "./draft-delivery";
-import { PreviewSurface, type PreviewLayout, type PreviewMode } from "./preview";
+import { PreviewSurface, type PreviewColorScheme, type PreviewFontScale, type PreviewLayout, type PreviewMode } from "./preview";
 import { MOLIU_ICON } from "./brand";
 import { bodyLineOffset, draftsEqual, normalizeEol, WorkspaceInteractionState } from "./workspace-state";
 import { WorkspacePreflightController } from "./workspace-preflight";
@@ -72,8 +73,17 @@ export class EditorialWorkspaceView extends ItemView {
   private importButton: HTMLButtonElement | null = null;
   private copyButton: HTMLButtonElement | null = null;
   private draftButton: HTMLButtonElement | null = null;
-  private previewMode: PreviewMode = "web";
-  private previewLayout: PreviewLayout = "reading";
+  private previewMode: PreviewMode = "iphone";
+  private previewLayout: PreviewLayout = "device";
+  private previewColorScheme: PreviewColorScheme = "light";
+  private previewFontScale: PreviewFontScale = 1;
+  private syncScroll = true;
+  private darkToggleButton: HTMLButtonElement | null = null;
+  private fontScaleButton: HTMLButtonElement | null = null;
+  private editorScroller: HTMLElement | null = null;
+  private editorScrollHandler: (() => void) | null = null;
+  private syncScrollFrame: number | null = null;
+  private bodyHeadingLines: number[] = [];
   private following = true;
   private loading = false;
   private suppressSourceRefresh = false;
@@ -221,7 +231,7 @@ export class EditorialWorkspaceView extends ItemView {
 
   handleRename(oldPath: string, newPath: string): void {
     this.sourceChanged(oldPath); this.sourceChanged(newPath);
-    if (this.draft.coverPath === oldPath) { this.draft.coverPath = newPath; this.cover.showCover(); }
+    if (this.draft.coverPath === oldPath) { this.draft.coverPath = newPath; this.cover.showCover(); this.renderCardPreview(); }
     if (this.articleFile?.path === newPath) {
       this.fileNameEl?.setText(this.articleFile.basename);
       this.fileNameEl?.setAttribute("title", newPath);
@@ -233,11 +243,13 @@ export class EditorialWorkspaceView extends ItemView {
     if (this.draft.coverPath === path && !stillExists) {
       this.draft.coverPath = null;
       this.cover.showCover();
+      this.renderCardPreview();
       this.preflightStale = true;
       this.updateActions();
       this.preflight.schedule();
     }
     if (this.articleFile?.path === path && !stillExists) {
+      this.detachEditorScroll();
       this.cancelScheduledRender(); this.cancelSourceRefresh(); this.preflight.cancel();
       this.refreshVersion++; this.savedVersion++;
       this.loading = false;
@@ -324,13 +336,30 @@ export class EditorialWorkspaceView extends ItemView {
     }
   }
   getState(): Record<string, unknown> {
-    return { schemaVersion: 2, file: this.articleFile?.path, previewMode: this.previewMode, previewLayout: this.previewLayout, following: this.following };
+    return {
+      schemaVersion: 2,
+      file: this.articleFile?.path,
+      previewMode: this.previewMode,
+      previewLayout: this.previewLayout,
+      previewColorScheme: this.previewColorScheme,
+      previewFontScale: this.previewFontScale,
+      syncScroll: this.syncScroll,
+      following: this.following,
+    };
   }
   async setState(state: unknown, result: ViewStateResult): Promise<void> {
     const saved = record(state), path = typeof saved.file === "string" ? saved.file : null;
     this.following = saved.following !== false;
-    this.previewLayout = saved.previewLayout === "device" ? "device" : "reading";
+    this.previewLayout = saved.previewLayout === "reading" ? "reading" : "device";
+    this.previewColorScheme = saved.previewColorScheme === "dark" ? "dark" : "light";
+    this.previewFontScale = saved.previewFontScale === 1.3 ? 1.3 : 1;
+    this.syncScroll = saved.syncScroll !== false;
     this.surface?.setLayout(this.previewLayout);
+    this.surface?.setColorScheme?.(this.previewColorScheme);
+    this.surface?.setFontScale?.(this.previewFontScale);
+    this.surface?.setSyncScroll?.(this.syncScroll);
+    this.syncDarkToggleButton();
+    this.syncFontScaleButton();
     const file = path ? this.app.vault.getFileByPath(path) : this.app.workspace.getActiveFile();
     if (file?.extension === "md") {
       if (!this.plugin.drafts[file.path] && saved.draft) {
@@ -339,7 +368,8 @@ export class EditorialWorkspaceView extends ItemView {
       }
       this.setArticleFile(file);
     }
-    this.setPreviewMode(saved.previewMode === "iphone" || saved.previewMode === "android" ? saved.previewMode : "web", false);
+    const mode = saved.previewMode === "android" || saved.previewMode === "web" || saved.previewMode === "cards" ? saved.previewMode : "iphone";
+    this.setPreviewMode(mode, false);
     await super.setState(state, result);
     if (path && !file) this.message("找不到这篇笔记。笔记可能已移动或删除，请选择其他笔记。", true);
     else if (this.isVisible()) await this.refresh();
@@ -348,7 +378,7 @@ export class EditorialWorkspaceView extends ItemView {
   }
   setArticleFile(file: TFile | null): void {
     if (file?.extension !== "md" || this.articleFile === file) return;
-    this.cancelScheduledRender(); this.cancelSourceRefresh(); this.sourceImageLinks = []; this.sourceEditor = null; this.sourceBody = ""; this.sourceLineMap = []; this.sourceLineOffset = 0; this.refreshVersion++; this.savedVersion++;
+    this.cancelScheduledRender(); this.cancelSourceRefresh(); this.detachEditorScroll(); this.bodyHeadingLines = []; this.sourceImageLinks = []; this.sourceEditor = null; this.sourceBody = ""; this.sourceLineMap = []; this.sourceLineOffset = 0; this.refreshVersion++; this.savedVersion++;
     this.articleFile = file; this.article = null; this.undo = null;
     this.draftSaveFailed = false;
     this.pendingExternalSync = null;
@@ -411,18 +441,38 @@ export class EditorialWorkspaceView extends ItemView {
     const devices = toolbar.createDiv({ cls: "ml-device-controls" });
     const segments = devices.createDiv({ cls: "ml-segments", attr: { "aria-label": "阅读预览模式" } });
     this.deviceSelect = devices.createEl("select", { cls: "ml-device-select", attr: { "aria-label": "预览设备" } });
-    for (const [mode, label] of [["web", "自适应"], ["iphone", "iPhone"], ["android", "安卓"]] as const) {
+    for (const [mode, label] of [["iphone", "iPhone"], ["android", "安卓"], ["web", "桌面"], ["cards", "卡片"]] as const) {
       const button = this.button(segments, label, () => this.setPreviewMode(mode)); button.dataset.mode = mode;
       this.deviceSelect.createEl("option", { text: label, value: mode });
     }
     this.deviceSelect.addEventListener("change", () => this.setPreviewMode(this.deviceSelect?.value as PreviewMode));
+    this.fontScaleButton = this.button(devices, "A+", () => {
+      this.setPreviewFontScale(this.previewFontScale === 1.3 ? 1 : 1.3);
+    }, "ml-icon-button ml-font-scale-toggle");
+    this.syncFontScaleButton();
+    this.darkToggleButton = this.iconButton(devices, "微信深色预览", "moon", () => {
+      this.setPreviewColorScheme(this.previewColorScheme === "dark" ? "light" : "dark");
+    });
+    this.darkToggleButton.addClass("ml-dark-toggle");
+    this.syncDarkToggleButton();
     this.previewStatusEl = toolbar.createSpan({ cls: "ml-preview-status", attr: { role: "status", "aria-live": "polite" } });
     this.previewStatusEl.hide();
     this.messageEl = shell.createDiv({ cls: "ml-message", attr: { role: "status" } }); this.messageEl.hide();
     this.previewErrorEl = shell.createDiv({ cls: "ml-preview-error", attr: { role: "alert" } }); this.previewErrorEl.hide();
     const body = shell.createDiv({ cls: "ml-body" });
-    this.surface = new PreviewSurface(body, () => this.expandPreview(), layout => { this.previewLayout = layout; this.app.workspace.requestSaveLayout(); });
+    this.surface = new PreviewSurface(body, {
+      onExpand: () => this.expandPreview(),
+      onLayoutChange: (layout) => {
+        this.previewLayout = layout;
+        this.app.workspace.requestSaveLayout();
+        if (this.article) this.surface?.render(this.article.html, getPublisherTheme(this.draft.theme).styles.body, this.draft);
+      },
+      onSyncScrollToggle: () => this.setSyncScroll(!this.syncScroll),
+    });
     this.surface.setLayout(this.previewLayout);
+    this.surface.setColorScheme?.(this.previewColorScheme);
+    this.surface.setFontScale?.(this.previewFontScale);
+    this.surface.setSyncScroll?.(this.syncScroll);
     this.panel = body.createDiv({ cls: "ml-panel", attr: { role: "region", "aria-label": "本篇排版" } }); this.panel.hide();
     this.panel.addEventListener("focusout", () => {
       this.contentEl.win?.setTimeout(() => this.flushPendingExternalSync(), 0);
@@ -469,8 +519,8 @@ export class EditorialWorkspaceView extends ItemView {
     this.registerEvent(this.app.metadataCache.on("changed", file => {
       if (file.path === this.articleFile?.path) this.scheduleSourceRefresh();
     }));
-    this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.flushPendingRefresh()));
-    this.registerEvent(this.app.workspace.on("layout-change", () => this.flushPendingRefresh()));
+    this.registerEvent(this.app.workspace.on("active-leaf-change", () => { this.flushPendingRefresh(); this.bindEditorScroll(); }));
+    this.registerEvent(this.app.workspace.on("layout-change", () => { this.flushPendingRefresh(); this.bindEditorScroll(); }));
   }
   private sourceChanged(path: string): void {
     if (!this.articleFile || this.suppressSourceRefresh) return;
@@ -653,6 +703,7 @@ export class EditorialWorkspaceView extends ItemView {
     this.updateDecorationState();
     this.undoButton?.toggle(Boolean(this.undo));
     this.cover.showCover();
+    this.renderCardPreview();
   }
   private updateThemeSwatch(): void {
     const current = getPublisherTheme(this.draft.theme);
@@ -687,11 +738,150 @@ export class EditorialWorkspaceView extends ItemView {
     this.cancelScheduledRender(); this.renderTimer = this.contentEl.win.setTimeout(() => { this.renderTimer = null; this.renderCurrentArticle(); }, 150);
   }
   private cancelScheduledRender(): void { if (this.renderTimer !== null) this.contentEl.win.clearTimeout(this.renderTimer); this.renderTimer = null; }
+  private syncFontScaleButton(): void {
+    const button = this.fontScaleButton;
+    if (!button) return;
+    const disabled = this.previewMode === "cards";
+    const large = this.previewFontScale === 1.3;
+    const label = disabled
+      ? "卡片预览不支持字号缩放"
+      : large
+        ? "大字预览 130%（点击恢复标准）"
+        : "切换为微信大字预览（130%）";
+    button.disabled = disabled;
+    button.setAttribute("aria-pressed", String(large));
+    button.setAttribute("aria-label", label);
+    button.title = label;
+  }
+  private setPreviewFontScale(scale: PreviewFontScale, persist = true): void {
+    this.previewFontScale = scale;
+    this.surface?.setFontScale?.(scale);
+    this.syncFontScaleButton();
+    if (persist) this.app.workspace.requestSaveLayout();
+    if (this.article && this.previewMode !== "cards") this.surface?.render(this.article.html, getPublisherTheme(this.draft.theme).styles.body, this.draft);
+  }
+  private setSyncScroll(enabled: boolean, persist = true): void {
+    this.syncScroll = enabled;
+    this.surface?.setSyncScroll?.(enabled);
+    if (persist) this.app.workspace.requestSaveLayout();
+    if (enabled) this.syncPreviewToEditor();
+  }
+  private renderCardPreview(): void {
+    if (!this.surface?.renderCards) return;
+    const title = this.draft.title || this.article?.title || "";
+    const digest = this.article
+      ? (this.article.bodyPlainText !== undefined
+        ? draftDigestFromBody(this.article.bodyPlainText, title)
+        : draftDigest(this.article.plainText, title, this.draft.author))
+      : "";
+    const coverFile = this.draft.coverPath ? this.app.vault.getFileByPath(this.draft.coverPath) : null;
+    const coverUrl = coverFile ? this.app.vault.getResourcePath(coverFile) : null;
+    this.surface.renderCards({
+      title,
+      account: this.draft.account,
+      digest,
+      coverUrl,
+      onOpenCover: () => this.openPanel("cover", this.shell?.querySelector<HTMLElement>('[data-panel="cover"]') ?? this.contentEl),
+    });
+  }
+  private bindEditorScroll(): void {
+    if (this.closed || !this.articleFile) { this.detachEditorScroll(); return; }
+    const activeView = this.app.workspace.getActiveViewOfType?.(MarkdownView);
+    const targetView = activeView?.file?.path === this.articleFile.path
+      ? activeView
+      : this.app.workspace.getLeavesOfType("markdown")
+        .find((leaf) => (leaf.view as { file?: TFile | null }).file?.path === this.articleFile?.path)
+        ?.view;
+    const modeView = targetView as { containerEl?: HTMLElement; getMode?: () => string } | undefined;
+    const container = modeView?.containerEl;
+    const isReading = typeof modeView?.getMode === "function" && modeView.getMode() === "preview";
+    const scroller = (isReading
+      ? container?.querySelector?.<HTMLElement>(".markdown-preview-view")
+      : container?.querySelector?.<HTMLElement>(".cm-scroller"))
+      ?? container?.querySelector?.<HTMLElement>(".cm-scroller, .markdown-preview-view")
+      ?? null;
+    if (scroller === this.editorScroller) return;
+    this.detachEditorScroll();
+    if (!scroller) return;
+    const handler = () => this.scheduleSyncScroll();
+    scroller.addEventListener("scroll", handler, { passive: true });
+    this.editorScroller = scroller;
+    this.editorScrollHandler = handler;
+  }
+  private detachEditorScroll(): void {
+    if (this.syncScrollFrame !== null) {
+      this.contentEl.win?.cancelAnimationFrame?.(this.syncScrollFrame);
+      this.syncScrollFrame = null;
+    }
+    if (this.editorScroller && this.editorScrollHandler) {
+      this.editorScroller.removeEventListener("scroll", this.editorScrollHandler);
+    }
+    this.editorScroller = null;
+    this.editorScrollHandler = null;
+  }
+  private scheduleSyncScroll(): void {
+    if (!this.syncScroll || this.closed || this.previewMode === "cards" || this.syncScrollFrame !== null) return;
+    const win = this.contentEl.win;
+    if (typeof win?.requestAnimationFrame === "function") {
+      this.syncScrollFrame = win.requestAnimationFrame(() => {
+        this.syncScrollFrame = null;
+        this.syncPreviewToEditor();
+      });
+    } else {
+      this.syncPreviewToEditor();
+    }
+  }
+  private syncPreviewToEditor(): void {
+    if (!this.syncScroll || this.closed || this.previewMode === "cards" || !this.article || !this.editorScroller || !this.surface?.getBodyHeadingOffsets || !this.surface?.scrollTo) return;
+    const scroller = this.editorScroller;
+    const scrollable = scroller.scrollHeight - scroller.clientHeight;
+    if (scrollable <= 0) {
+      this.surface.scrollTo(0);
+      return;
+    }
+    const scrollRatio = Math.max(0, Math.min(1, scroller.scrollTop / scrollable));
+    const totalBodyLines = Math.max(1, this.sourceBody.split("\n").length);
+    const totalRawLines = Math.max(1, this.sourceLineMap.at(-1) ?? (totalBodyLines + this.sourceLineOffset));
+    const approxRawLine = 1 + scrollRatio * Math.max(0, totalRawLines - 1);
+    const bodyLine = rawLineToBodyLine(approxRawLine, this.sourceLineMap, this.sourceLineOffset);
+    const frameMetrics = this.surface.getBodyHeadingOffsets();
+    if (!frameMetrics) return;
+    const targetTop = computePreviewScrollTop({
+      bodyLine,
+      totalBodyLines,
+      headingBodyLines: this.bodyHeadingLines,
+      headingOffsets: frameMetrics.offsets,
+      maxScrollTop: frameMetrics.maxScrollTop,
+    });
+    this.surface.scrollTo(targetTop);
+  }
+  private syncDarkToggleButton(): void {
+    const button = this.darkToggleButton;
+    if (!button) return;
+    const isDark = this.previewColorScheme === "dark";
+    const label = isDark ? "切换为浅色预览" : "切换为微信深色预览";
+    button.setAttribute("aria-pressed", String(isDark));
+    button.setAttribute("aria-label", label);
+    button.title = label;
+    setIcon(button, isDark ? "sun" : "moon");
+  }
+  private setPreviewColorScheme(scheme: PreviewColorScheme, persist = true): void {
+    this.previewColorScheme = scheme;
+    this.surface?.setColorScheme?.(scheme);
+    this.syncDarkToggleButton();
+    if (persist) this.app.workspace.requestSaveLayout();
+    if (this.article && this.previewMode !== "cards") this.surface?.render(this.article.html, getPublisherTheme(this.draft.theme).styles.body, this.draft);
+  }
   private setPreviewMode(mode: PreviewMode, persist = true): void {
     this.previewMode = mode; this.surface?.setMode(mode);
     this.shell?.querySelectorAll<HTMLElement>(".ml-segments [data-mode]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.mode === mode)));
     if (this.deviceSelect) this.deviceSelect.value = mode;
+    this.syncFontScaleButton();
     if (persist) this.app.workspace.requestSaveLayout();
+    if (mode === "cards") {
+      this.renderCardPreview();
+      return;
+    }
     if (this.article) this.surface?.render(this.article.html, getPublisherTheme(this.draft.theme).styles.body, this.draft);
   }
   private renderCurrentArticle(): void {
@@ -707,7 +897,8 @@ export class EditorialWorkspaceView extends ItemView {
     this.article.html = rendered.html;
     this.article.plainText = rendered.plainText;
     this.article.bodyPlainText = rendered.bodyPlainText;
-    this.surface?.render(this.article.html, styles.body, this.draft);
+    if (this.previewMode !== "cards") this.surface?.render(this.article.html, styles.body, this.draft);
+    this.renderCardPreview();
     this.preflight.schedule();
   }
   async refresh(options: { preferDisk?: boolean } = {}): Promise<void> {
@@ -733,6 +924,7 @@ export class EditorialWorkspaceView extends ItemView {
       this.sourceBody = sourceBody;
       this.sourceLineMap = stripped.lineMap;
       this.sourceLineOffset = bodyLineOffset(content, sourceBody);
+      this.bodyHeadingLines = extractTopLevelHeadingLines(sourceBody);
       this.article = article;
       const previousTitle = this.draft.title, previousCoverTitle = this.draft.coverTitle;
       this.draft = refreshTitle(this.draft, article.title);
@@ -743,6 +935,7 @@ export class EditorialWorkspaceView extends ItemView {
       }
       this.renderCurrentArticle(); if (!this.draftSaveFailed) this.messageEl?.hide();
       if (this.panelMode === "images") this.localImages.renderImageList();
+      this.bindEditorScroll();
     } catch (error) {
       if (!this.closed && version === this.refreshVersion && this.previewErrorEl) {
         this.sourceBody = ""; this.sourceLineMap = []; this.sourceLineOffset = 0; this.preflight.reset();
@@ -822,6 +1015,7 @@ export class EditorialWorkspaceView extends ItemView {
   }
   showCover(): void {
     this.cover.showCover();
+    this.renderCardPreview();
   }
   private toSourceLine(bodyLine: number): number {
     return this.sourceLineMap[bodyLine - 1] ?? (bodyLine + this.sourceLineOffset);
@@ -1011,9 +1205,14 @@ export class EditorialWorkspaceView extends ItemView {
     const select = controls.createEl("select", { attr: { "aria-label": "放大预览设备" } });
     for (const [value, text] of [["iphone", "iPhone"], ["android", "安卓"]]) select.createEl("option", { text, value });
     select.value = this.previewMode === "android" ? "android" : "iphone";
-    const surface = new PreviewSurface(modal.contentEl); let oneToOne = false;
+    let render = (_preserveScroll: boolean) => {};
+    const surface = new PreviewSurface(modal.contentEl, { onLayoutChange: () => render(true) }); let oneToOne = false;
+    let modalScheme: PreviewColorScheme = this.previewColorScheme;
+    let modalScale: PreviewFontScale = this.previewFontScale;
     surface.setLayout(this.previewLayout);
-    const render = (preserveScroll: boolean) => { surface.setMode(select.value as PreviewMode, oneToOne); surface.render(this.article?.html || "", getPublisherTheme(this.draft.theme).styles.body, this.draft, preserveScroll); };
+    surface.setColorScheme(modalScheme);
+    surface.setFontScale(modalScale);
+    render = (preserveScroll: boolean) => { surface.setMode(select.value as PreviewMode, oneToOne); surface.setColorScheme(modalScheme); surface.setFontScale(modalScale); surface.render(this.article?.html || "", getPublisherTheme(this.draft.theme).styles.body, this.draft, preserveScroll); };
     const updateZoom = () => {
       surface.setMode(select.value as PreviewMode, oneToOne);
       fit.setAttribute("aria-pressed", String(!oneToOne));
@@ -1021,6 +1220,18 @@ export class EditorialWorkspaceView extends ItemView {
     };
     const fit = this.button(controls, "适应窗口", () => { oneToOne = false; updateZoom(); });
     const full = this.button(controls, "100%", () => { oneToOne = true; updateZoom(); });
+    const largeText = this.button(controls, "大字 130%", () => {
+      modalScale = modalScale === 1.3 ? 1 : 1.3;
+      largeText.setAttribute("aria-pressed", String(modalScale === 1.3));
+      render(true);
+    });
+    largeText.setAttribute("aria-pressed", String(modalScale === 1.3));
+    const dark = this.button(controls, "微信深色", () => {
+      modalScheme = modalScheme === "dark" ? "light" : "dark";
+      dark.setAttribute("aria-pressed", String(modalScheme === "dark"));
+      render(true);
+    });
+    dark.setAttribute("aria-pressed", String(modalScheme === "dark"));
     select.addEventListener("change", () => render(true));
     this.openTrackedModal(modal, () => surface.destroy()); render(false);
     fit.setAttribute("aria-pressed", "true");
@@ -1084,6 +1295,6 @@ export class EditorialWorkspaceView extends ItemView {
     }
   }
   async onClose(): Promise<void> {
-    this.closed = true; this.needsRefresh = false; this.draftSaveFailed = false; this.pendingExternalSync = null; this.optimizeModalOpen = false; this.refreshVersion++; this.savedVersion++; this.preflight.cancel(); this.cancelScheduledRender(); this.cancelSourceRefresh(); this.observer?.disconnect(); this.surface?.destroy(); this.article = null; this.contentEl.empty();
+    this.closed = true; this.needsRefresh = false; this.draftSaveFailed = false; this.pendingExternalSync = null; this.optimizeModalOpen = false; this.refreshVersion++; this.savedVersion++; this.detachEditorScroll(); this.preflight.cancel(); this.cancelScheduledRender(); this.cancelSourceRefresh(); this.observer?.disconnect(); this.surface?.destroy(); this.article = null; this.contentEl.empty();
   }
 }

@@ -162,11 +162,18 @@ test("draft readback returns the remote title, cover and update time", async () 
   const fake = transportWith([
     { access_token: "T", expires_in: 7200 },
     { content: { news_item: [{ title: "远端标题", thumb_media_id: "REMOTE_COVER" }] }, update_time: 123456 },
+    { content: { news_item: [{ title: "含正文", thumb_media_id: "COVER_2", content: "<section><p>hi</p></section>" }] }, update_time: 123457 },
   ]);
   const client = new WechatClient({ appId: "wx-test", secret: "secret", transport: fake.transport });
   assert.deepEqual(await client.getDraft("DRAFT"), { title: "远端标题", thumbMediaId: "REMOTE_COVER", updateTime: 123456 });
   assert.match(fake.calls[1].url, /\/draft\/get\?access_token=T/);
   assert.deepEqual(JSON.parse(fake.calls[1].body), { media_id: "DRAFT" });
+  assert.deepEqual(await client.getDraft("DRAFT_2"), {
+    title: "含正文",
+    thumbMediaId: "COVER_2",
+    updateTime: 123457,
+    content: "<section><p>hi</p></section>",
+  });
 });
 
 test("draft readback also accepts a JSON-encoded content string", async () => {

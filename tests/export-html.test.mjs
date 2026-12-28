@@ -449,3 +449,46 @@ test('finalizeWechatHtml handles >64KB JPEG APP1 EXIF metadata, whitespace-wrapp
   const widths = [...parse(html).querySelectorAll('img')].map((el) => el.getAttribute('data-w'));
   assert.deepEqual(widths, ['1280', '240', '999']);
 });
+
+test("code-block leading NBSP indentation stays inside span[leaf] and whitespace-only lines omit hanging indent", () => {
+  const source = "```python\ndef f():\n    return 1\n    \n        x = 2\n```";
+  const html = renderInlineHtml(source);
+  const doc = parse(html);
+  const lines = [...doc.querySelectorAll("[data-moliu-code-line]")];
+  assert.equal(lines.length, 4);
+  for (const line of lines) {
+    const bareTextNodes = [...line.childNodes].filter((node) => node.nodeType === 3);
+    assert.equal(bareTextNodes.length, 0, `unexpected bare text node in code line: ${line.innerHTML}`);
+  }
+  // Highlighted indented line keeps leading NBSP inside <span leaf="">.
+  assert.ok(lines[1].querySelector("span[leaf]").textContent.startsWith("\u00a0\u00a0\u00a0\u00a0return"));
+  // Whitespace-only line keeps NBSP inside <span leaf=""> without spurious hanging indent.
+  assert.equal(lines[2].querySelector("span[leaf]").textContent, "\u00a0\u00a0\u00a0\u00a0");
+  assert.equal(lines[2].style.textIndent, "");
+  // Deeper line preserves hanging indent.
+  assert.equal(lines[3].style.textIndent, "-4.8em");
+});
+
+test("lists carry explicit list-style-type, font-size, and color across themes", () => {
+  const source = "- 条目一\n\n- 条目二\n  - 子项\n\n1. 有序一\n\n> - 引用条目";
+  for (const theme of publisherThemes) {
+    const doc = parse(renderDocument(source, "", "", "", "", "", theme.styles, bare));
+    const root = doc.body.firstElementChild;
+    assert.equal(root.style.padding, "0px");
+    const [topUl, nestedUl, quoteUl] = [...doc.querySelectorAll("ul")];
+    const ol = doc.querySelector("ol");
+    assert.equal(topUl.style.listStyleType, "disc");
+    assert.equal(topUl.style.fontSize, "16px");
+    assert.equal(nestedUl.style.listStyleType, "circle");
+    assert.equal(ol.style.listStyleType, "decimal");
+    assert.equal(ol.style.fontSize, "16px");
+    assert.equal(quoteUl.style.listStyleType, "disc");
+    assert.equal(quoteUl.style.fontSize, "15px");
+    const looseP = topUl.querySelector(":scope > li > p");
+    assert.equal(looseP.style.fontSize, "16px");
+    assert.ok(looseP.style.color);
+    const quoteLi = quoteUl.querySelector("li");
+    assert.equal(quoteLi.style.fontSize, "15px");
+    assert.equal(quoteLi.style.color, docStyle(theme.styles.blockquoteLi).color);
+  }
+});

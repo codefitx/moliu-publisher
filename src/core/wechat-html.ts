@@ -55,7 +55,7 @@ export function finalizeWechatHtml(html: string, imageMatte = "#efede7", imageWi
         leaf = null;
         continue;
       }
-      if (!leaf && child.nodeType === 3 && !child.textContent?.trim()) continue;
+      if (!leaf && child.nodeType === 3 && /^[\t\r\n ]*$/.test(child.textContent || "")) continue;
       if (!leaf) {
         leaf = document.createElement("span");
         leaf.setAttribute("leaf", "");

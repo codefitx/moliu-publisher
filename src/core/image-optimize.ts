@@ -15,6 +15,7 @@ export interface ImageOptimizeOptions {
   maxWidth?: number;
   allowAnimatedGif?: boolean;
   forceWechatFormat?: boolean;
+  matteColor?: string;
 }
 
 export interface ImageOptimizeResult {
@@ -325,7 +326,7 @@ export async function optimizeImage(bytes: Uint8Array, mime: string, options: Im
         for (const scale of scales) {
           const w = Math.max(1, Math.round(bitmap.width * legacyScale * scale));
           const h = Math.max(1, Math.round(bitmap.height * legacyScale * scale));
-          drawResized(bitmap, targetCanvas, context, w, h, format === "image/jpeg");
+          drawResized(bitmap, targetCanvas, context, w, h, format === "image/jpeg" ? (options.matteColor || "#ffffff") : false);
           const qualities = format === "image/jpeg" ? [0.82, 0.68] : [undefined];
           for (const quality of qualities) {
             const blob = await canvasBlob(targetCanvas, format, quality);
@@ -402,7 +403,7 @@ export async function optimizeImage(bytes: Uint8Array, mime: string, options: Im
     };
 
     const encodeJpegAt = async (w: number, h: number, qualities: number[]): Promise<Candidate | null> => {
-      drawResized(bitmap, targetCanvas, context, w, h, true);
+      drawResized(bitmap, targetCanvas, context, w, h, options.matteColor || "#ffffff");
       for (const quality of qualities) {
         const blob = await canvasBlob(targetCanvas, "image/jpeg", quality);
         if (!blob || !blob.size) continue;
@@ -512,7 +513,7 @@ function drawResized(
   context: CanvasRenderingContext2D,
   targetW: number,
   targetH: number,
-  matteWhite: boolean,
+  matteColor: string | false,
 ): void {
   let source: CanvasImageSource = bitmap;
   let srcW = bitmap.width;
@@ -541,8 +542,8 @@ function drawResized(
     canvas.height = targetH;
     context.imageSmoothingEnabled = true;
     context.imageSmoothingQuality = "high";
-    if (matteWhite) {
-      context.fillStyle = "#ffffff";
+    if (matteColor) {
+      context.fillStyle = matteColor;
       context.fillRect(0, 0, targetW, targetH);
     } else {
       context.clearRect(0, 0, targetW, targetH);

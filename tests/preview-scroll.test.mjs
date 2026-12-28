@@ -26,6 +26,8 @@ function makeSurface() {
   const dom = new JSDOM("<!doctype html><html><body></body></html>");
   const { document, HTMLElement, Event } = dom.window;
   Object.assign(HTMLElement.prototype, {
+    addClass(name) { this.classList.add(name); },
+    empty() { this.innerHTML = ""; },
     setText(text) { this.textContent = text; },
     setCssProps(props) { for (const [k, v] of Object.entries(props)) this.style.setProperty(k, v); },
     toggleClass(name, on) { this.classList.toggle(name, on); },
@@ -81,6 +83,110 @@ test("PreviewSurface preserves scroll position across rapid renders before load 
     surface.render("<section><p>new note</p></section>", "", meta, true);
     fireLoad();
     assert.deepEqual(scrolledTo, [320, 0]);
+  } finally {
+    surface.destroy();
+    dom.window.close();
+  }
+});
+
+test("PreviewSurface dark color scheme injects dark preview class and ignores stale async renders", async () => {
+  const { surface, dom, fireLoad } = makeSurface();
+  const prev = {
+    document: globalThis.document,
+    window: globalThis.window,
+    self: globalThis.self,
+    SVGElement: globalThis.SVGElement,
+    DOMParser: globalThis.DOMParser,
+    getComputedStyle: globalThis.getComputedStyle,
+    NodeFilter: globalThis.NodeFilter,
+    HTMLElement: globalThis.HTMLElement,
+  };
+  Object.assign(globalThis, {
+    document: dom.window.document,
+    window: dom.window,
+    self: dom.window,
+    SVGElement: dom.window.SVGElement,
+    DOMParser: dom.window.DOMParser,
+    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+    NodeFilter: dom.window.NodeFilter,
+    HTMLElement: dom.window.HTMLElement,
+  });
+  try {
+    const meta = { title: "暗色", author: "", account: "Acc" };
+    surface.setColorScheme("dark");
+    assert.equal(surface.el.dataset.colorScheme, "dark");
+    surface.render('<section style="background-color:#fff;color:#333"><p>dark</p></section>', "", meta, false);
+    await new Promise((resolve) => dom.window.setTimeout(resolve, 20));
+    fireLoad();
+    assert.match(surface.frame.srcdoc, /data_color_scheme_dark/);
+    assert.match(surface.frame.srcdoc, /js_darkmode__/);
+
+    // Switching back to light immediately must cancel any in-flight dark render.
+    surface.render('<section style="background-color:#fff;color:#333"><p>stale dark</p></section>', "", meta, false);
+    surface.setColorScheme("light");
+    surface.render("<section><p>fresh light</p></section>", "", meta, false);
+    await new Promise((resolve) => dom.window.setTimeout(resolve, 20));
+    assert.doesNotMatch(surface.frame.srcdoc, /data_color_scheme_dark/);
+    assert.match(surface.frame.srcdoc, /fresh light/);
+  } finally {
+    for (const [key, value] of Object.entries(prev)) {
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+    }
+    surface.destroy();
+    dom.window.close();
+  }
+});
+
+test("PreviewSurface defaults to iPhone device mode, supports large font scale, reading fold line, and cards mode", () => {
+  const { surface, dom } = makeSurface();
+  const prevParser = globalThis.DOMParser;
+  globalThis.DOMParser = dom.window.DOMParser;
+  try {
+    assert.equal(surface.el.dataset.mode, "iphone");
+    assert.equal(surface.el.dataset.layout, "device");
+
+    const meta = { title: "标题", author: "", account: "Acc" };
+    surface.setFontScale(1.3);
+    surface.setLayout("reading");
+    surface.render('<section><p style="font-size:16px">大字正文</p></section>', "", meta, false);
+    assert.match(surface.frame.srcdoc, /font-size:\s*20\.8px/);
+    assert.match(surface.frame.srcdoc, /首屏参考线/);
+
+    surface.setMode("cards");
+    assert.equal(surface.el.dataset.mode, "cards");
+    surface.renderCards({ title: "卡片标题", account: "Acc", digest: "摘要", coverUrl: null });
+    assert.equal(surface.el.querySelector(".ml-feed-title").textContent, "卡片标题");
+
+    // Constructor initializes bezel src and device CSS vars without an external setMode call.
+    const fresh = makeSurface();
+    try {
+      assert.ok(fresh.surface.el.querySelector(".ml-bezel").src);
+      assert.equal(fresh.surface.el.style.getPropertyValue("--device-width"), "511px");
+      fresh.surface.renderCards({ title: "旧卡片", account: "Acc", digest: "摘要", coverUrl: null });
+      assert.ok(fresh.surface.el.querySelector(".ml-cards-wrap"));
+      fresh.surface.clear();
+      assert.equal(fresh.surface.el.querySelector(".ml-cards-wrap"), null);
+    } finally {
+      fresh.surface.destroy();
+      fresh.dom.window.close();
+    }
+  } finally {
+    if (prevParser === undefined) delete globalThis.DOMParser;
+    else globalThis.DOMParser = prevParser;
+    surface.destroy();
+    dom.window.close();
+  }
+});
+
+test("PreviewSurface scrollTo during load wins over stale pre-render scrollTop", () => {
+  const { surface, dom, scrolledTo, fireLoad } = makeSurface();
+  try {
+    const meta = { title: "T", author: "", account: "Acc" };
+    surface.render("<section><p>body</p></section>", "", meta, true);
+    surface.scrollTo(640);
+    fireLoad();
+    assert.deepEqual(scrolledTo, [640]);
   } finally {
     surface.destroy();
     dom.window.close();

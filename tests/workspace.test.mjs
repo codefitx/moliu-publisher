@@ -106,6 +106,7 @@ function feedback(v) {
     empty() { this.replaceChildren(); },
     hide() { this.hidden = true; }, show() { this.hidden = false; },
     toggle(show) { this.hidden = !show; }, toggleClass(name, on) { this.classList.toggle(name, on); },
+    setCssProps(props) { for (const [k, val] of Object.entries(props)) this.style.setProperty(k, val); },
     addClass(name) { this.classList.add(name); }, removeClass(name) { this.classList.remove(name); },
     createSpan(options) { return this.createEl('span', options); },
     createDiv(options) { return this.createEl('div', options); },
@@ -1591,4 +1592,147 @@ test('performDraft passes sourceView to saveArticleDraft so it does not self-syn
   assert.equal(savedCalls[0].sourceView, v);
   assert.equal(externalSyncCalls, 0);
   assert.equal(v.pendingExternalSync, null);
+});
+
+test('previewColorScheme toggles, renders dark scheme, and persists through getState/setState', async () => {
+  const p = plugin();
+  const v = view(p);
+  const schemes = [];
+  v.surface = {
+    frame: { srcdoc: '' },
+    render(html) { this.frame.srcdoc = html; },
+    setMode() {},
+    setLayout() {},
+    setColorScheme(s) { schemes.push(s); },
+    destroy() {},
+  };
+  v.setArticleFile(A);
+  v.article = prepared(A);
+  assert.equal(v.getState().previewColorScheme, 'light');
+  v.setPreviewColorScheme('dark');
+  assert.equal(v.getState().previewColorScheme, 'dark');
+  assert.deepEqual(schemes, ['dark']);
+
+  const restored = view(p);
+  const restoredSchemes = [];
+  restored.surface = {
+    frame: { srcdoc: '' },
+    render() {},
+    setMode() {},
+    setLayout() {},
+    setColorScheme(s) { restoredSchemes.push(s); },
+    destroy() {},
+  };
+  await restored.setState(JSON.parse(JSON.stringify(v.getState())), {});
+  assert.equal(restored.getState().previewColorScheme, 'dark');
+  assert.deepEqual(restoredSchemes, ['dark']);
+});
+
+test('preview defaults to iPhone device mode and persists fontScale, syncScroll, and cards mode', async () => {
+  const p = plugin();
+  const v = view(p);
+  assert.equal(v.getState().previewMode, 'iphone');
+  assert.equal(v.getState().previewLayout, 'device');
+  assert.equal(v.getState().previewFontScale, 1);
+  assert.equal(v.getState().syncScroll, true);
+
+  const cards = [];
+  const scales = [];
+  const syncs = [];
+  v.surface = {
+    frame: { srcdoc: '' },
+    render() {},
+    setMode() {},
+    setLayout() {},
+    setFontScale(s) { scales.push(s); },
+    setSyncScroll(on) { syncs.push(on); },
+    renderCards(data) { cards.push(data); },
+    destroy() {},
+  };
+  v.setArticleFile(A);
+  v.article = { ...prepared(A), title: '文章标题', bodyPlainText: '这是正文摘要内容。' };
+  v.draft.account = '老卫工坊';
+  v.setPreviewFontScale(1.3);
+  v.setSyncScroll(false);
+  v.setPreviewMode('cards');
+  assert.equal(v.getState().previewFontScale, 1.3);
+  assert.equal(v.getState().syncScroll, false);
+  assert.equal(v.getState().previewMode, 'cards');
+  assert.deepEqual(scales, [1.3]);
+  assert.deepEqual(syncs, [false]);
+  assert.equal(cards.at(-1).title, '文章标题');
+  assert.equal(cards.at(-1).digest, '这是正文摘要内容。');
+
+  const restored = view(p);
+  await restored.setState(JSON.parse(JSON.stringify(v.getState())), {});
+  assert.equal(restored.getState().previewMode, 'cards');
+  assert.equal(restored.getState().previewFontScale, 1.3);
+  assert.equal(restored.getState().syncScroll, false);
+});
+
+test('cards mode skips hidden iframe renders and disables fontScaleButton', async () => {
+  const p = plugin();
+  const v = view(p);
+  let renders = 0;
+  v.fontScaleButton = { disabled: false, setAttribute() {}, title: '' };
+  v.surface = {
+    frame: { srcdoc: '' },
+    render() { renders += 1; },
+    setMode() {},
+    setLayout() {},
+    setFontScale() {},
+    setColorScheme() {},
+    renderCards() {},
+    destroy() {},
+  };
+  v.setArticleFile(A);
+  v.article = { ...prepared(A), title: '标题', bodyPlainText: '摘要' };
+  v.setPreviewMode('cards');
+  assert.equal(v.fontScaleButton.disabled, true);
+  assert.equal(renders, 0);
+
+  v.setPreviewFontScale(1.3);
+  v.setPreviewColorScheme('dark');
+  v.renderCurrentArticle();
+  assert.equal(renders, 0);
+
+  v.setPreviewMode('iphone');
+  assert.equal(v.fontScaleButton.disabled, false);
+  assert.equal(renders, 1);
+});
+
+test('bindEditorScroll prefers active split leaf and binds .markdown-preview-view in reading mode', () => {
+  const v = view();
+  const makeScroller = () => {
+    const handlers = new Map();
+    return {
+      handlers,
+      addEventListener(name, fn) { handlers.set(name, fn); },
+      removeEventListener(name) { handlers.delete(name); },
+    };
+  };
+  const firstScroller = makeScroller();
+  const activeReadingScroller = makeScroller();
+  const leafFirst = {
+    view: {
+      file: A,
+      getMode: () => 'source',
+      containerEl: { querySelector: (sel) => (sel.includes('.cm-scroller') ? firstScroller : null) },
+    },
+  };
+  const activeView = {
+    file: A,
+    getMode: () => 'preview',
+    containerEl: { querySelector: (sel) => (sel.includes('.markdown-preview-view') ? activeReadingScroller : null) },
+  };
+  v.app.workspace.getLeavesOfType = () => [leafFirst];
+  v.app.workspace.getActiveViewOfType = () => activeView;
+  v.setArticleFile(A);
+  v.bindEditorScroll();
+  assert.equal(v.editorScroller, activeReadingScroller);
+  assert.equal(activeReadingScroller.handlers.has('scroll'), true);
+  assert.equal(firstScroller.handlers.has('scroll'), false);
+
+  v.detachEditorScroll();
+  assert.equal(activeReadingScroller.handlers.has('scroll'), false);
 });
