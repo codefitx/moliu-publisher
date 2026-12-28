@@ -8,12 +8,14 @@ export interface WechatCoverMediaRecord {
 }
 
 export type ImageOptimizationPreset = "wechat-hd" | "compact" | "off";
+export type WorkbenchTheme = "ink" | "graphite";
 
 export interface PublisherSettings {
   accountName: string;
   authorName: string;
   defaultLabel: string;
   theme: string;
+  workbenchTheme: WorkbenchTheme;
   showTitle: boolean;
   footerEnabled: boolean;
   footerText: string;
@@ -72,6 +74,7 @@ export const DEFAULT_SETTINGS: PublisherSettings = {
   authorName: "",
   defaultLabel: "",
   theme: "editorial",
+  workbenchTheme: "ink",
   showTitle: false,
   footerEnabled: false,
   footerText: "",

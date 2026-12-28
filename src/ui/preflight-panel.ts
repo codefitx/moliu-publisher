@@ -4,6 +4,7 @@ export interface PreflightPanelState {
   report: PreflightReport | null;
   checking: boolean;
   hasArticle: boolean;
+  draftActionLabel?: string;
   toSourceLine: (line: number) => number;
 }
 
@@ -67,7 +68,7 @@ export function renderPreflightPanel(panel: HTMLElement, state: PreflightPanelSt
     textButton(bar, "复制报告", actions.onCopyReport);
     if (hasArticle) {
       textButton(bar, "粘贴测试", actions.onOpenPasteCheck);
-      textButton(bar, "存草稿", actions.onSendDraft);
+      textButton(bar, state.draftActionLabel ?? "存微信草稿", actions.onSendDraft);
     }
   }
   if (!report) {

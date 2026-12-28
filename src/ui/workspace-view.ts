@@ -73,6 +73,7 @@ export class EditorialWorkspaceView extends ItemView {
   private importButton: HTMLButtonElement | null = null;
   private copyButton: HTMLButtonElement | null = null;
   private draftButton: HTMLButtonElement | null = null;
+  private pasteCheckButton: HTMLButtonElement | null = null;
   private previewMode: PreviewMode = "iphone";
   private previewLayout: PreviewLayout = "device";
   private previewColorScheme: PreviewColorScheme = "light";
@@ -144,6 +145,7 @@ export class EditorialWorkspaceView extends ItemView {
       getPreflightButton: () => this.preflightButton,
       getPreflightStatusEl: () => this.preflightStatusEl,
       getPreflightPanel: () => this.preflightPanel,
+      getDraftActionLabel: () => this.draftActionLabel(),
       onOpenPasteCheck: () => this.openPasteCheck(),
       onSendDraft: () => void this.sendDraft(),
       onOpenSource: (line) => void this.openSourceAt(line),
@@ -212,6 +214,33 @@ export class EditorialWorkspaceView extends ItemView {
   private saveDraftRecord(path: string, draft: ArticleDraft): Promise<void> {
     return this.plugin.saveArticleDraft(path, draft, this);
   }
+  private syncWorkbenchTheme(): void {
+    if (this.shell?.dataset) this.shell.dataset.uiTheme = this.plugin.settings.workbenchTheme || "ink";
+  }
+  private setSaveStatus(state: "empty" | "saving" | "saved" | "error", text: string, title: string): void {
+    if (!this.statusEl) return;
+    if (this.statusEl.dataset) this.statusEl.dataset.state = state;
+    this.statusEl.setText(text);
+    this.statusEl.setAttribute("title", title);
+  }
+  private setButtonLabel(button: HTMLButtonElement, text: string): void {
+    const label = button.querySelector?.<HTMLElement>(".ml-btn-label");
+    if (label) label.setText(text);
+    else button.setText(text);
+  }
+  private iconTextButton(parent: HTMLElement, text: string, icon: string, action: () => void, cls = ""): HTMLButtonElement {
+    const button = parent.createEl("button", { cls, attr: { type: "button" } });
+    setIcon(button.createSpan({ cls: "ml-btn-icon", attr: { "aria-hidden": "true" } }), icon);
+    button.createSpan({ cls: "ml-btn-label", text });
+    button.addEventListener("click", action);
+    return button;
+  }
+  private hasWechatConfigured(): boolean {
+    return Boolean((this.plugin.settings.wechatAppId || "").trim() && this.plugin.getWechatSecret?.());
+  }
+  private draftActionLabel(): string {
+    return draftMediaIdForAccount(this.draft, this.plugin.settings.wechatAppId) ? "更新微信草稿" : "存微信草稿";
+  }
   private beginDraftPersist(): number {
     return ++this.savedVersion;
   }
@@ -220,13 +249,11 @@ export class EditorialWorkspaceView extends ItemView {
     const hadSaveError = this.draftSaveFailed;
     this.draftSaveFailed = !saved;
     if (saved) {
-      this.statusEl?.setText("排版已保存");
-      this.statusEl?.setAttribute("title", "本篇排版设置已保存到 Obsidian");
+      this.setSaveStatus("saved", "排版已保存", "本篇排版设置已保存到 Obsidian");
       if (hadSaveError) this.messageEl?.hide();
       this.flushPendingExternalSync();
     } else {
-      this.statusEl?.setText("排版未保存");
-      this.statusEl?.setAttribute("title", "排版保存失败，请重试");
+      this.setSaveStatus("error", "排版未保存", "排版保存失败，请重试");
     }
   }
 
@@ -263,7 +290,7 @@ export class EditorialWorkspaceView extends ItemView {
       this.preflight.reset(); this.closePanel(false); this.clearPreviewError(); this.coverError?.hide();
       if (this.surface) { if (typeof this.surface.clear === "function") this.surface.clear(); else this.surface.frame.srcdoc = ""; }
       this.fileNameEl?.setText("选择一篇笔记"); this.fileNameEl?.setAttribute("title", "");
-      this.statusEl?.setText(""); this.statusEl?.setAttribute("title", "");
+      this.setSaveStatus("empty", "", "");
       this.syncFields(); this.updateActions();
       this.message("当前笔记已删除，请选择其他笔记。");
       this.app.workspace.requestSaveLayout();
@@ -294,6 +321,7 @@ export class EditorialWorkspaceView extends ItemView {
   }
   handleExternalSettingsChange(imageOptimizationChanged = false): void {
     if (this.closed) return;
+    this.syncWorkbenchTheme();
     if (!this.articleFile) {
       this.draft = newDraft(this.plugin.settings);
       this.undo = null;
@@ -316,10 +344,10 @@ export class EditorialWorkspaceView extends ItemView {
       this.undo = null;
     }
     const hasSavedDraft = Boolean(this.plugin.drafts[this.articleFile.path]);
-    this.statusEl?.setText(hasSavedDraft ? "排版已保存" : "");
-    this.statusEl?.setAttribute("title", hasSavedDraft ? "本篇排版设置已保存到 Obsidian" : "");
+    this.setSaveStatus(hasSavedDraft ? "saved" : "empty", hasSavedDraft ? "排版已保存" : "", hasSavedDraft ? "本篇排版设置已保存到 Obsidian" : "");
     if (draftChanged) this.syncFields();
     this.updateActions();
+    if (this.panelMode === "preflight") this.preflight.render();
     if (imageOptimizationChanged) {
       if (this.isVisible()) void this.refresh();
       else {
@@ -385,8 +413,7 @@ export class EditorialWorkspaceView extends ItemView {
     this.pendingExternalSync = null;
     this.draft = { ...this.plugin.getDraft(file.path) };
     const hasSavedDraft = Boolean(this.plugin.drafts[file.path]);
-    this.statusEl?.setText(hasSavedDraft ? "排版已保存" : "");
-    this.statusEl?.setAttribute("title", hasSavedDraft ? "本篇排版设置已保存到 Obsidian" : "");
+    this.setSaveStatus(hasSavedDraft ? "saved" : "empty", hasSavedDraft ? "排版已保存" : "", hasSavedDraft ? "本篇排版设置已保存到 Obsidian" : "");
     this.preflight.reset();
     this.closePanel(false); this.syncFields(); this.updateActions();
     this.clearPreviewError();
@@ -413,6 +440,7 @@ export class EditorialWorkspaceView extends ItemView {
     this.metadataButtons = [];
     this.closed = false; this.contentEl.empty(); this.contentEl.addClass("editorial-publisher-view");
     const shell = this.shell = this.contentEl.createDiv({ cls: "ml-shell" });
+    this.syncWorkbenchTheme();
     const header = shell.createDiv({ cls: "ml-header" });
     const brand = header.createDiv({ cls: "ml-brand" }); setIcon(brand.createSpan({ attr: { "aria-hidden": "true" } }), MOLIU_ICON); brand.createEl("strong", { text: "墨流" });
     const source = header.createDiv({ cls: "ml-source" });
@@ -427,15 +455,21 @@ export class EditorialWorkspaceView extends ItemView {
     this.followInput.title = "开启时自动切换到当前笔记；关闭时固定本篇，内容仍会自动更新。";
     this.iconButton(actions, "插件设置", "settings", () => this.plugin.openSettings());
     const toolbar = shell.createDiv({ cls: "ml-toolbar" });
-    const theme = toolbar.createDiv({ cls: "ml-theme-control" }); theme.createSpan({ text: "排版主题" });
+    const theme = toolbar.createDiv({ cls: "ml-theme-control" }); theme.createSpan({ cls: "ml-theme-label", text: "排版主题" });
     this.themeSwatch = theme.createSpan({ cls: "ml-theme-swatch", attr: { "aria-hidden": "true" } });
     this.themeSwatch.createSpan(); this.themeSwatch.createSpan();
     this.themeSelect = theme.createEl("select", { attr: { "aria-label": "排版主题" } });
     for (const item of publisherThemes) this.themeSelect.createEl("option", { text: item.name, value: item.id, attr: { title: `${item.name} · ${item.description}` } });
     this.themeSelect.addEventListener("change", () => { this.draft.theme = this.themeSelect?.value || "editorial"; this.updateThemeSwatch(); this.edited(); });
     const tools = toolbar.createDiv({ cls: "ml-document-tools" });
-    for (const [mode, label, icon] of [["info", "文章信息", "file-text"], ["cover", "封面", "image"], ["preflight", "检查", "check-circle"]] as const) {
+    for (const [mode, label, icon, tooltip] of [
+      ["info", "信息", "file-text", "文章信息（标题、作者与正文装饰）"],
+      ["cover", "封面", "image", "封面设置"],
+      ["preflight", "检查", "check-circle", "发前检查"],
+    ] as const) {
       const button = this.button(tools, label, () => this.openPanel(mode, button), "ml-tool");
+      button.title = tooltip;
+      button.setAttribute("aria-label", tooltip);
       setIcon(button.createSpan({ cls: "ml-tool-icon" }), icon); button.setAttribute("aria-expanded", "false"); button.dataset.panel = mode;
       if (mode === "preflight") this.preflightButton = button;
     }
@@ -456,8 +490,6 @@ export class EditorialWorkspaceView extends ItemView {
     });
     this.darkToggleButton.addClass("ml-dark-toggle");
     this.syncDarkToggleButton();
-    this.previewStatusEl = toolbar.createSpan({ cls: "ml-preview-status", attr: { role: "status", "aria-live": "polite" } });
-    this.previewStatusEl.hide();
     this.messageEl = shell.createDiv({ cls: "ml-message", attr: { role: "status" } }); this.messageEl.hide();
     this.previewErrorEl = shell.createDiv({ cls: "ml-preview-error", attr: { role: "alert" } }); this.previewErrorEl.hide();
     const body = shell.createDiv({ cls: "ml-body" });
@@ -467,13 +499,13 @@ export class EditorialWorkspaceView extends ItemView {
         this.previewLayout = layout;
         this.app.workspace.requestSaveLayout();
         if (this.article) {
-      this.surface?.render(this.article.html, getPublisherTheme(this.draft.theme).styles.body, this.draft, true, () => {
-        if (!this.closed && this.syncScroll && this.previewMode !== "cards") {
-          this.bindEditorScroll();
-          if (this.editorScroller && this.editorScroller.scrollTop > 0) this.syncPreviewToEditor();
+          this.surface?.render(this.article.html, getPublisherTheme(this.draft.theme).styles.body, this.draft, true, () => {
+            if (!this.closed && this.syncScroll && this.previewMode !== "cards") {
+              this.bindEditorScroll();
+              if (this.editorScroller && this.editorScroller.scrollTop > 0) this.syncPreviewToEditor();
+            }
+          });
         }
-      });
-    }
       },
       onSyncScrollToggle: () => this.setSyncScroll(!this.syncScroll),
     });
@@ -481,6 +513,8 @@ export class EditorialWorkspaceView extends ItemView {
     this.surface.setColorScheme?.(this.previewColorScheme);
     this.surface.setFontScale?.(this.previewFontScale);
     this.surface.setSyncScroll?.(this.syncScroll);
+    this.previewStatusEl = body.createSpan({ cls: "ml-preview-status", attr: { role: "status", "aria-live": "polite" } });
+    this.previewStatusEl.hide();
     this.panel = body.createDiv({ cls: "ml-panel", attr: { role: "region", "aria-label": "本篇排版" } }); this.panel.hide();
     this.panel.addEventListener("focusout", () => {
       this.contentEl.win?.setTimeout(() => this.flushPendingExternalSync(), 0);
@@ -495,14 +529,18 @@ export class EditorialWorkspaceView extends ItemView {
     shell.addEventListener("keydown", event => this.panelKeys(event));
     const footer = shell.createDiv({ cls: "ml-footer" });
     const footerStatus = footer.createDiv({ cls: "ml-footer-status" });
-    this.imagesButton = this.button(footerStatus, "读取图片状态…", () => { if (this.imagesButton) this.openPanel("images", this.imagesButton); }, "ml-image-summary");
+    this.imagesButton = this.iconTextButton(footerStatus, "读取图片状态…", "image", () => { if (this.imagesButton) this.openPanel("images", this.imagesButton); }, "ml-status-chip ml-image-summary");
     this.imagesButton.dataset.panel = "images"; this.imagesButton.setAttribute("aria-expanded", "false");
-    this.preflightStatusEl = this.button(footerStatus, "检查待运行", () => this.openPanel("preflight", this.preflightStatusEl ?? footerStatus), "ml-preflight-status");
+    this.preflightStatusEl = this.button(footerStatus, "检查待运行", () => this.openPanel("preflight", this.preflightStatusEl ?? footerStatus), "ml-status-chip ml-preflight-status");
     this.preflightStatusEl.setAttribute("aria-live", "polite"); this.preflightStatusEl.dataset.severity = "info";
     const copyActions = footer.createDiv({ cls: "ml-copy-actions" });
-    this.metadataCopyButton(copyActions, "title");
-    this.copyButton = this.button(copyActions, "复制正文", () => void this.copyArticle(), "ml-primary");
-    this.draftButton = this.button(copyActions, "存草稿", () => void this.sendDraft(), "ml-draft-button");
+    this.copyButton = this.iconTextButton(copyActions, "复制正文", "copy", () => void this.copyArticle(), "ml-action-button ml-copy-button ml-primary");
+    this.draftButton = this.iconTextButton(copyActions, "存微信草稿", "send", () => void this.sendDraft(), "ml-action-button ml-draft-button ml-secondary");
+    this.draftButton.title = "通过微信接口存入公众号草稿箱（仅存草稿，不会群发）；已同步过的文章会原地更新。";
+    const footerQuick = footer.createDiv({ cls: "ml-footer-quick" });
+    this.metadataCopyButton(footerQuick, "title", "ml-quick-action");
+    this.metadataCopyButton(footerQuick, "author", "ml-quick-action");
+    this.pasteCheckButton = this.button(footerQuick, "粘贴测试", () => this.openPasteCheck(), "ml-quick-action");
     this.lastInertBlocked = null;
     const Observer = (shell.win as (Window & { ResizeObserver?: typeof ResizeObserver }) | undefined)?.ResizeObserver ?? ResizeObserver;
     const observer = this.observer = new Observer(() => { this.updatePanelInert(); this.flushPendingRefresh(); }); observer.observe(shell);
@@ -657,8 +695,8 @@ export class EditorialWorkspaceView extends ItemView {
   private button(parent: HTMLElement, text: string, action: () => void, cls = ""): HTMLButtonElement {
     const button = parent.createEl("button", { text, cls, attr: { type: "button" } }); button.addEventListener("click", action); return button;
   }
-  private metadataCopyButton(parent: HTMLElement, field: "title" | "author"): void {
-    const button = this.button(parent, field === "title" ? "复制标题" : "复制作者", () => void this.copyMetadata(field));
+  private metadataCopyButton(parent: HTMLElement, field: "title" | "author", cls = ""): void {
+    const button = this.button(parent, field === "title" ? "复制标题" : "复制作者", () => void this.copyMetadata(field), cls);
     this.metadataButtons.push({ field, button });
   }
   private iconButton(parent: HTMLElement, label: string, icon: string, action: () => void): HTMLButtonElement {
@@ -729,8 +767,7 @@ export class EditorialWorkspaceView extends ItemView {
   private saveDraft(): void {
     if (!this.articleFile) return;
     const version = this.beginDraftPersist();
-    this.statusEl?.setText("排版保存中…");
-    this.statusEl?.setAttribute("title", "正在保存本篇排版");
+    this.setSaveStatus("saving", "排版保存中…", "正在保存本篇排版");
     void this.saveDraftRecord(this.articleFile.path, this.draft).then(() => {
       this.finishDraftPersist(version, true);
     }).catch(() => {
@@ -969,19 +1006,36 @@ export class EditorialWorkspaceView extends ItemView {
     this.previewStatusEl?.toggle(this.loading);
     if (this.imagesButton) {
       this.imagesButton.disabled = this.loading || !this.article;
-      this.imagesButton.setText(this.loading ? "正在检查图片…" : this.article ? imageSummary(this.article.images) : "图片状态待检查");
+      this.setButtonLabel(this.imagesButton, this.loading ? "正在检查图片…" : this.article ? imageSummary(this.article.images) : "图片状态待检查");
+      if (this.imagesButton.dataset) {
+        this.imagesButton.dataset.hasIssue = String(Boolean(this.article?.images.some((image) => image.issue)));
+      }
     }
     const interactionBusy = this.isInteractionBusy();
-    if (this.copyButton) { this.copyButton.disabled = this.loading || !this.article || interactionBusy; this.copyButton.setText(this.copying && !this.copyingMetadata ? "正在复制…" : "复制正文"); }
+    const wechatPrimary = this.hasWechatConfigured();
+    if (this.copyButton) {
+      this.copyButton.disabled = this.loading || !this.article || interactionBusy;
+      this.setButtonLabel(this.copyButton, this.copying && !this.copyingMetadata ? "正在复制…" : "复制正文");
+      this.copyButton.toggleClass?.("ml-primary", !wechatPrimary);
+      this.copyButton.toggleClass?.("ml-secondary", wechatPrimary);
+    }
     for (const { field, button } of this.metadataButtons) {
       button.disabled = !this.articleFile || this.copying || ((field === "author" || this.draft.titleEdited) && !this.draft[field].trim());
-      button.setText(this.copyingMetadata === field ? "正在复制…" : field === "title" ? "复制标题" : "复制作者");
+      this.setButtonLabel(button, this.copyingMetadata === field ? "正在复制…" : field === "title" ? "复制标题" : "复制作者");
     }
     if (this.generateButton) { this.generateButton.disabled = interactionBusy || !this.article; this.generateButton.setText(this.busy ? "正在处理…" : this.draft.coverPath ? "重新生成封面" : "生成封面"); }
     if (this.importButton) this.importButton.disabled = interactionBusy || !this.article;
     if (this.draftButton) {
       this.draftButton.disabled = interactionBusy || this.loading || !this.article;
-      this.draftButton.setText(this.drafting ? "存草稿中…" : draftMediaIdForAccount(this.draft, this.plugin.settings.wechatAppId) ? "更新草稿" : "存草稿");
+      this.setButtonLabel(
+        this.draftButton,
+        this.drafting ? "推送草稿中…" : this.draftActionLabel(),
+      );
+      this.draftButton.toggleClass?.("ml-primary", wechatPrimary);
+      this.draftButton.toggleClass?.("ml-secondary", !wechatPrimary);
+    }
+    if (this.pasteCheckButton) {
+      this.pasteCheckButton.disabled = this.loading || !this.article || interactionBusy;
     }
     const optimizeButton = this.imagesPanel?.querySelector<HTMLButtonElement>('[data-action="optimize-local"]');
     if (optimizeButton) optimizeButton.disabled = interactionBusy || this.optimizeModalOpen || this.loading;
@@ -1174,6 +1228,7 @@ export class EditorialWorkspaceView extends ItemView {
         onUpdateCurrentDraft: (merged) => {
           this.draft = merged;
           persistVersion = this.beginDraftPersist();
+          if (this.panelMode === "preflight") this.preflight.render();
         },
         onDraftPersistResult: (saved) => {
           if (this.closed || this.articleFile !== job.file) return;
@@ -1219,6 +1274,7 @@ export class EditorialWorkspaceView extends ItemView {
   private expandPreview(): void {
     if (!this.article) return;
     const modal = new Modal(this.app); modal.setTitle("手机阅读预览"); modal.modalEl.addClass("ml-phone-modal");
+    if (modal.modalEl.dataset) modal.modalEl.dataset.uiTheme = this.plugin.settings.workbenchTheme || "ink";
     const controls = modal.contentEl.createDiv({ cls: "ml-modal-controls" });
     const select = controls.createEl("select", { attr: { "aria-label": "放大预览设备" } });
     for (const [value, text] of [["iphone", "iPhone"], ["android", "安卓"]]) select.createEl("option", { text, value });
@@ -1238,6 +1294,8 @@ export class EditorialWorkspaceView extends ItemView {
     };
     const fit = this.button(controls, "适应窗口", () => { oneToOne = false; updateZoom(); });
     const full = this.button(controls, "100%", () => { oneToOne = true; updateZoom(); });
+    fit.setAttribute("aria-pressed", String(!oneToOne));
+    full.setAttribute("aria-pressed", String(oneToOne));
     const largeText = this.button(controls, "大字 130%", () => {
       modalScale = modalScale === 1.3 ? 1 : 1.3;
       largeText.setAttribute("aria-pressed", String(modalScale === 1.3));

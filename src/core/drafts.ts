@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, type ArticleDraft, type ImageOptimizationPreset, type PublisherSettings } from "../types";
+import { DEFAULT_SETTINGS, type ArticleDraft, type ImageOptimizationPreset, type PublisherSettings, type WorkbenchTheme } from "../types";
 import { getPublisherTheme } from "../themes";
 
 /** Upper bound for the per-account cover cache kept in data.json. */
@@ -10,6 +10,7 @@ export function readSettings(value: unknown): PublisherSettings {
     accountName: string(source.accountName, DEFAULT_SETTINGS.accountName),
     authorName: string(source.authorName, ""), defaultLabel: string(source.defaultLabel, ""),
     theme: getPublisherTheme(string(source.theme, "editorial")).id,
+    workbenchTheme: workbenchTheme(source.workbenchTheme),
     showTitle: bool(source.showTitle, false), footerEnabled: bool(source.footerEnabled, false),
     footerText: string(source.footerText, ""),
     imageOptimization: optimizationPreset(source.imageOptimization),
@@ -100,6 +101,9 @@ function bool(value: unknown, fallback: boolean): boolean { return typeof value 
 function finite(value: unknown): number | null { return typeof value === "number" && Number.isFinite(value) ? value : null; }
 function optimizationPreset(value: unknown): ImageOptimizationPreset {
   return value === "wechat-hd" || value === "compact" || value === "off" ? value : DEFAULT_SETTINGS.imageOptimization;
+}
+function workbenchTheme(value: unknown): WorkbenchTheme {
+  return value === "graphite" ? "graphite" : DEFAULT_SETTINGS.workbenchTheme;
 }
 
 /** Serializes disk writes so rapid edits and settings changes cannot finish out of order. */

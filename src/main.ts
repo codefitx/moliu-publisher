@@ -593,6 +593,7 @@ class EditorialSettingTab extends PluginSettingTab {
         { name: "默认作者", desc: "可单独复制到公众号作者栏，不自动写入正文。", control: { type: "text", key: "authorName", defaultValue: "", placeholder: "选填" } },
       ] },
       { type: "group", heading: "默认排版", items: [
+        { name: "工作台外观", desc: "切换墨流面板自身的配色风格，自动适配 Obsidian 浅色与深色模式。", control: { type: "dropdown", key: "workbenchTheme", defaultValue: "ink", options: { ink: "松墨（墨流松青绿，推荐）", graphite: "石墨（极简黑白高对比）" } } },
         { name: "默认排版主题", desc: "新建排版时使用，可在排版面板切换。", control: { type: "dropdown", key: "theme", defaultValue: "editorial", options: Object.fromEntries(publisherThemes.map(t => [t.id, `${t.name} · ${t.description}`])) } },
         { name: "导出图片压缩", desc: "复制正文、存草稿与导出补图时自动生效，不改动原文件。已达标图片自动跳过，截图优先保文字锐度。", control: { type: "dropdown", key: "imageOptimization", defaultValue: "wechat-hd", options: { "wechat-hd": "微信清晰（宽 ≤ 1440 px，推荐）", compact: "紧凑省流（宽 ≤ 1080 px）", off: "原图不压缩" } } },
       ] },

@@ -31,7 +31,11 @@ const result = await build({
         hide() { this.hidden = true; }
         setMessage(message) { this.message = message; }
       }
-      export class Modal { open() { globalThis.__moliuModalOpens = (globalThis.__moliuModalOpens || 0) + 1; globalThis.__moliuLastModal = this; } close() {} }
+      export class Modal {
+        constructor() { if (globalThis.__moliuInitModal) globalThis.__moliuInitModal(this); }
+        open() { globalThis.__moliuModalOpens = (globalThis.__moliuModalOpens || 0) + 1; globalThis.__moliuLastModal = this; }
+        close() {}
+      }
       export class Setting {
         setName() { return this; } setDesc() { return this; } addText() { return this; }
         addButton() { return this; } addToggle() { return this; }
@@ -837,7 +841,7 @@ test('handleExternalSettingsChange syncs draft, re-renders or refreshes based on
   p.settings.wechatAppId = 'wx-1';
   v.handleExternalSettingsChange(false);
   assert.equal(renderCount, 0);
-  assert.equal(v.draftButton.text, '更新草稿');
+  assert.equal(v.draftButton.text, '更新微信草稿');
 
   // Changed draft clears stale undo snapshot and re-renders
   v.undo = { ...v.draft, title: '旧撤销快照' };
@@ -1810,4 +1814,146 @@ test('setSyncScroll(true) rebinds editor scroller and setPreviewMode resyncs on 
   assert.equal(typeof readyCallback, 'function');
   readyCallback();
   assert.ok(scrolled.length > 0 && scrolled[0] > 0);
+});
+
+test('syncWorkbenchTheme applies studio theme, smart primary switches by WeChat config, and icon button labels stay intact', () => {
+  const p = plugin();
+  p.settings.workbenchTheme = 'graphite';
+  p.getWechatSecret = () => '';
+  const v = view(p);
+  const makeLabeledButton = () => {
+    const label = { text: '', setText(text) { this.text = text; } };
+    const classes = new Set();
+    return {
+      label,
+      classes,
+      disabled: false,
+      title: '',
+      dataset: {},
+      querySelector: (sel) => (sel === '.ml-btn-label' ? label : null),
+      toggleClass(name, on) { if (on) classes.add(name); else classes.delete(name); },
+      setText() { throw new Error('must update .ml-btn-label instead of wiping icon'); },
+    };
+  };
+  v.shell = { dataset: {}, querySelectorAll: () => [] };
+  v.copyButton = makeLabeledButton();
+  v.draftButton = makeLabeledButton();
+  v.imagesButton = makeLabeledButton();
+  v.setArticleFile(A);
+  v.article = { ...prepared(A), title: '标题', images: [] };
+
+  v.syncWorkbenchTheme();
+  assert.equal(v.shell.dataset.uiTheme, 'graphite');
+
+  // Unconfigured WeChat -> copyButton is primary, draftButton is secondary
+  v.updateActions();
+  assert.equal(v.copyButton.classes.has('ml-primary'), true);
+  assert.equal(v.draftButton.classes.has('ml-secondary'), true);
+  assert.equal(v.draftButton.label.text, '存微信草稿');
+
+  // Configured WeChat with synced draft -> draftButton becomes primary with 更新微信草稿
+  p.settings.wechatAppId = 'wx-demo';
+  p.getWechatSecret = () => 'secret-demo';
+  v.draft.draftAppId = 'wx-demo';
+  v.draft.draftMediaId = 'M1';
+  v.updateActions();
+  assert.equal(v.draftButton.classes.has('ml-primary'), true);
+  assert.equal(v.copyButton.classes.has('ml-secondary'), true);
+  assert.equal(v.draftButton.label.text, '更新微信草稿');
+
+  v.drafting = true;
+  v.updateActions();
+  assert.equal(v.draftButton.label.text, '推送草稿中…');
+  v.drafting = false;
+
+  // External settings change updates workbench theme immediately even on empty view
+  p.settings.workbenchTheme = 'ink';
+  v.articleFile = null;
+  v.handleExternalSettingsChange(false);
+  assert.equal(v.shell.dataset.uiTheme, 'ink');
+});
+
+test('pasteCheckButton tracks disabled state across article, loading, and busy states', () => {
+  const p = plugin();
+  const v = view(p);
+  v.pasteCheckButton = { disabled: false };
+  v.setArticleFile(A);
+
+  // No article yet
+  v.article = null;
+  v.updateActions();
+  assert.equal(v.pasteCheckButton.disabled, true);
+
+  // Ready article
+  v.article = { ...prepared(A), title: '标题', images: [] };
+  v.updateActions();
+  assert.equal(v.pasteCheckButton.disabled, false);
+
+  // Loading / busy / copying / drafting
+  for (const flag of ['loading', 'busy', 'copying', 'drafting']) {
+    v[flag] = true;
+    v.updateActions();
+    assert.equal(v.pasteCheckButton.disabled, true, `expected disabled when ${flag}=true`);
+    v[flag] = false;
+  }
+  v.updateActions();
+  assert.equal(v.pasteCheckButton.disabled, false);
+});
+
+test('expandPreview initializes fit/100% aria-pressed states and propagates workbench theme', () => {
+  const p = plugin();
+  p.settings.workbenchTheme = 'graphite';
+  const v = view(p);
+  feedback(v);
+  const doc = v.messageEl.ownerDocument;
+  v.setArticleFile(A);
+  v.article = { ...prepared(A), title: '标题', html: '<p>正文</p>', images: [] };
+  let capturedModal = null;
+  const prevResizeObserver = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  globalThis.__moliuInitModal = (modal) => {
+    modal.modalEl = doc.createElement('div');
+    modal.contentEl = doc.createElement('div');
+    modal.setTitle = (title) => { modal.title = title; };
+    capturedModal = modal;
+  };
+  try {
+    v.expandPreview();
+  } finally {
+    delete globalThis.__moliuInitModal;
+    globalThis.ResizeObserver = prevResizeObserver;
+  }
+  assert.ok(capturedModal, 'expected modal to be created');
+  assert.equal(capturedModal.modalEl.dataset.uiTheme, 'graphite');
+  const btn = (label) => [...capturedModal.contentEl.querySelectorAll('button')].find((el) => el.textContent === label);
+  assert.equal(btn('适应窗口')?.getAttribute('aria-pressed'), 'true');
+  assert.equal(btn('100%')?.getAttribute('aria-pressed'), 'false');
+});
+
+test('preflight panel draft action label stays synced with linked WeChat draft state', () => {
+  const p = plugin();
+  p.settings.wechatAppId = 'wx-demo';
+  const v = view(p);
+  feedback(v);
+  const panel = v.messageEl.ownerDocument.createElement('div');
+  v.preflightPanel = panel;
+  v.setArticleFile(A);
+  v.article = { ...prepared(A), title: '标题', html: '<p>正文</p>', images: [] };
+  v.preflight.report = {
+    checkedAt: Date.now(),
+    measured: true,
+    hash: 'h1',
+    issues: [],
+  };
+
+  v.preflight.render();
+  const labels = () => [...panel.querySelectorAll('button')].map((el) => el.textContent);
+  assert.equal(labels().includes('存微信草稿'), true);
+  assert.equal(labels().includes('更新微信草稿'), false);
+
+  v.draft.draftAppId = 'wx-demo';
+  v.draft.draftMediaId = 'M-123';
+  v.preflight.render();
+  assert.equal(labels().includes('更新微信草稿'), true);
+  assert.equal(labels().includes('存微信草稿'), false);
 });

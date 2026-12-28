@@ -122,3 +122,10 @@ test("wechatApiBaseUrl trims valid strings and falls back to empty for invalid t
   assert.equal(readSettings({ wechatApiBaseUrl: "  https://proxy.example.com/moliu-wx  " }).wechatApiBaseUrl, "https://proxy.example.com/moliu-wx");
   assert.equal(readSettings({ wechatApiBaseUrl: 123 }).wechatApiBaseUrl, "");
 });
+
+test("workbenchTheme validates allowed studio themes and defaults invalid values to ink", () => {
+  assert.equal(readSettings({}).workbenchTheme, "ink");
+  assert.equal(readSettings({ workbenchTheme: "graphite" }).workbenchTheme, "graphite");
+  assert.equal(readSettings({ workbenchTheme: "unknown" }).workbenchTheme, "ink");
+  assert.equal(readSettings({ workbenchTheme: 123 }).workbenchTheme, "ink");
+});

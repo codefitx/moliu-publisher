@@ -20,6 +20,7 @@ export interface PreflightHost {
   getPreflightButton: () => HTMLButtonElement | null;
   getPreflightStatusEl: () => HTMLButtonElement | null;
   getPreflightPanel: () => HTMLElement | null;
+  getDraftActionLabel?: () => string;
   onOpenPasteCheck: () => void;
   onSendDraft: () => void;
   onOpenSource: (line: number) => void;
@@ -186,6 +187,7 @@ export class WorkspacePreflightController {
         report: this.report,
         checking: this.checking,
         hasArticle: Boolean(this.host.getArticle()),
+        draftActionLabel: this.host.getDraftActionLabel?.() ?? "存微信草稿",
         toSourceLine: (line) => this.host.toSourceLine(line),
       },
       {
