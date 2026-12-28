@@ -51,7 +51,7 @@ const result = await build({
           export class Setting {
             constructor(parent) { this.el = document.createElement("div"); parent.append(this.el); }
             setName() { return this; }
-            setDesc() { return this; }
+            setDesc(desc) { this.desc = desc; return this; }
             addText(setup) {
               const inputEl = document.createElement("input");
               setup({ setPlaceholder() { return this; }, setValue() { return this; }, onChange() { return this; }, inputEl });
@@ -157,4 +157,10 @@ test("WechatAccountModal clear passes 'clear' to onSaved and discards stale dete
   await modal.detectIp();
   assert.equal(modal.publicIp, "5.6.7.8");
   assert.equal(copyDisabled, false);
+  assert.match(modal.ipSetting.desc, /5\.6\.7\.8/);
+
+  // Clearing secrets resets ipSetting description back to the default text
+  await modal.clear();
+  assert.equal(modal.ipSetting.desc.includes("5.6.7.8"), false);
+  assert.match(modal.ipSetting.desc, /IP 加入白名单/);
 });

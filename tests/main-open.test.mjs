@@ -56,6 +56,7 @@ const result = await build({
       export function addIcon() {}
       export function removeIcon() {}
       export function normalizePath(path) { return path; }
+      export async function loadMermaid() { throw new Error("loadMermaid is not available in tests"); }
       export async function requestUrl() { throw new Error("requestUrl is not available in tests"); }
     ` }));
   } }],
@@ -827,4 +828,20 @@ test("openWorkbench detaches newly created leaf when setViewState fails", async 
   assert.ok(createdLeaf);
   assert.equal(createdLeaf.detached, true);
   assert.equal(h.workspace.leaves.length, 0);
+});
+
+test("saveArticleDraft notifies sibling Moliu views without self-notifying sourceView", async () => {
+  const h = await host();
+  const makeLeaf = () => {
+    const view = Object.create(EditorialWorkspaceView.prototype);
+    view.calls = 0;
+    view.handleExternalSettingsChange = () => { view.calls += 1; };
+    return { type: WORKSPACE_VIEW_TYPE, view };
+  };
+  const leafA = makeLeaf();
+  const leafB = makeLeaf();
+  h.workspace.leaves.push(leafA, leafB);
+  await h.plugin.saveArticleDraft("note.md", h.plugin.getDraft("note.md"), leafA.view);
+  assert.equal(leafA.view.calls, 0);
+  assert.equal(leafB.view.calls, 1);
 });

@@ -194,7 +194,7 @@ test("network interruption during draft creation is marked as an unknown result"
     appId: "wx-test",
     secret: "secret",
     transport: async (request) => {
-      if (request.url.includes("/cgi-bin/token")) return response({ access_token: "T", expires_in: 7200 });
+      if (request.url.includes("/cgi-bin/stable_token")) return response({ access_token: "T", expires_in: 7200 });
       throw new Error("socket closed");
     },
   });
@@ -211,7 +211,7 @@ test("HTTP 5xx JSON response during draft creation is marked as an unknown resul
     appId: "wx-test",
     secret: "secret",
     transport: async (request) => {
-      if (request.url.includes("/cgi-bin/token")) return response({ access_token: "T", expires_in: 7200 });
+      if (request.url.includes("/cgi-bin/stable_token")) return response({ access_token: "T", expires_in: 7200 });
       return response({ message: "upstream timeout" }, 502);
     },
   });
@@ -232,7 +232,7 @@ test("concurrent 40001 responses refresh the access token only once", async () =
     appId: "wx-test",
     secret: "secret",
     transport: async (request) => {
-      if (request.url.includes("/cgi-bin/token")) {
+      if (request.url.includes("/cgi-bin/stable_token")) {
         tokenRequests += 1;
         return response({ access_token: `TOKEN_${tokenRequests}`, expires_in: 7200 });
       }
@@ -307,7 +307,14 @@ test("custom API base sends proxy token header only to the custom proxy and not 
     transport: proxied.transport,
   });
   assert.equal(await proxyClient.createDraft(article()), "DRAFT_ID");
-  assert.match(proxied.calls[0].url, /^https:\/\/proxy\.example\.com\/moliu-wx\/cgi-bin\/token\?/);
+  assert.match(proxied.calls[0].url, /^https:\/\/proxy\.example\.com\/moliu-wx\/cgi-bin\/stable_token$/);
+  assert.equal(proxied.calls[0].method, "POST");
+  assert.deepEqual(JSON.parse(proxied.calls[0].body), {
+    grant_type: "client_credential",
+    appid: "wx-test",
+    secret: "secret",
+    force_refresh: false,
+  });
   assert.equal(proxied.calls[0].headers[WECHAT_PROXY_TOKEN_HEADER], "my-proxy-secret");
   assert.match(proxied.calls[1].url, /^https:\/\/proxy\.example\.com\/moliu-wx\/cgi-bin\/draft\/add\?access_token=PROXY_TOKEN/);
   assert.equal(proxied.calls[1].headers[WECHAT_PROXY_TOKEN_HEADER], "my-proxy-secret");
@@ -321,7 +328,7 @@ test("custom API base sends proxy token header only to the custom proxy and not 
     transport: direct.transport,
   });
   await directClient.getAccessToken();
-  assert.match(direct.calls[0].url, /^https:\/\/api\.weixin\.qq\.com\/cgi-bin\/token\?/);
+  assert.match(direct.calls[0].url, /^https:\/\/api\.weixin\.qq\.com\/cgi-bin\/stable_token$/);
   assert.equal(direct.calls[0].headers, undefined);
 });
 
@@ -352,6 +359,67 @@ test("proxy HTTP 401/403/404 responses surface clear proxy errors", async () => 
     assert.ok(error instanceof WechatApiError);
     assert.match(error.message, /中转地址路径无效/);
     assert.match(error.message, /HTTP 404/);
+    return true;
+  });
+});
+
+test("custom proxy lacking stable_token falls back once to legacy /cgi-bin/token and caches preference", async () => {
+  const calls = [];
+  const client = new WechatClient({
+    appId: "wx-test",
+    secret: "secret",
+    apiBaseUrl: "https://proxy.example.com/moliu-wx",
+    proxyToken: "tok",
+    transport: async (request) => {
+      calls.push(request);
+      if (request.url.endsWith("/stable_token")) return response({ error: "not_found" }, 404);
+      return response({ access_token: "LEGACY_TOKEN", expires_in: 7200 });
+    },
+  });
+  assert.equal(await client.getAccessToken(true), "LEGACY_TOKEN");
+  assert.equal(await client.getAccessToken(true), "LEGACY_TOKEN");
+  assert.equal(calls.length, 3);
+  assert.match(calls[0].url, /\/stable_token$/);
+  assert.match(calls[1].url, /\/token\?/);
+  assert.match(calls[2].url, /\/token\?/);
+});
+
+test("40001 token retry passes force_refresh:true to stable_token while testConnection sends false", async () => {
+  const bodies = [];
+  let tokenCount = 0;
+  const client = new WechatClient({
+    appId: "wx-test",
+    secret: "secret",
+    transport: async (request) => {
+      if (request.url.endsWith("/stable_token")) {
+        bodies.push(JSON.parse(request.body));
+        tokenCount += 1;
+        return response({ access_token: `T_${tokenCount}`, expires_in: 7200 });
+      }
+      if (request.url.includes("access_token=T_1")) return response({ errcode: 40001, errmsg: "expired" });
+      return response({ url: "https://mmbiz.qpic.cn/ok.png" });
+    },
+  });
+  await client.testConnection();
+  assert.equal(bodies[0].force_refresh, false);
+  await client.uploadContentImage(new Uint8Array([1]), "image/png");
+  assert.equal(bodies[1].force_refresh, true);
+});
+
+test("JSON errcode errmsg redacts secret and proxy token", async () => {
+  const client = new WechatClient({
+    appId: "wx-test",
+    secret: "json-secret-val",
+    apiBaseUrl: "https://proxy.example.com/moliu-wx",
+    proxyToken: "json-proxy-tok",
+    transport: async () => response({ errcode: 40099, errmsg: "echo json-secret-val and json-proxy-tok" }),
+  });
+  await assert.rejects(client.getAccessToken(), (error) => {
+    assert.ok(error instanceof WechatApiError);
+    assert.equal(error.message.includes("json-secret-val"), false);
+    assert.equal(error.message.includes("json-proxy-tok"), false);
+    assert.match(error.message, /\[secret\]/);
+    assert.match(error.message, /\[proxy-token\]/);
     return true;
   });
 });

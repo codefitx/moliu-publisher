@@ -4,12 +4,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { fetchRemoteImage, remoteImageIssue } from "../src/core/wechat-remote-image.ts";
 
+const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+const JPEG_BYTES = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0]);
+
 function response(overrides = {}) {
   return {
     status: 200,
     json: null,
     text: "",
-    arrayBuffer: new Uint8Array([1, 2, 3]).buffer,
+    arrayBuffer: PNG_BYTES.slice().buffer,
     headers: { "content-type": "image/png" },
     ...overrides,
   };
@@ -23,7 +26,7 @@ test("a public HTTPS image is downloaded with its real content type", async () =
   });
   assert.equal(calls.length, 1);
   assert.equal(result.mime, "image/png");
-  assert.deepEqual([...new Uint8Array(result.bytes)], [1, 2, 3]);
+  assert.deepEqual([...new Uint8Array(result.bytes)], [...PNG_BYTES]);
 });
 
 test("HTTP, localhost and private network URLs stop before download", async () => {
@@ -45,9 +48,13 @@ test("HTTP, localhost and private network URLs stop before download", async () =
     "https://198.51.100.5/a.png",
     "https://203.0.113.5/a.png",
     "https://192.88.99.1/a.png",
-    // IPv6 documentation, discard and NAT64 wrapping private IPv4.
+    // IPv6 documentation, discard, deprecated site-local, SIIT, local-use NAT64, 6to4 and NAT64 wrapping private IPv4.
     "https://[2001:db8::1]/a.png",
     "https://[100::1]/a.png",
+    "https://[fec0::1]/a.png",
+    "https://[::ffff:0:127.0.0.1]/a.png",
+    "https://[64:ff9b:1::127.0.0.1]/a.png",
+    "https://[2002:7f00:1::1]/a.png",
     "https://[64:ff9b::127.0.0.1]/a.png",
   ];
   for (const url of blocked) await assert.rejects(fetchRemoteImage(url, transport), /本机或私网/);
@@ -58,6 +65,7 @@ test("address problems are reported without a request and acceptable ones pass",
   assert.equal(remoteImageIssue("https://example.com/a.png"), null);
   assert.equal(remoteImageIssue("https://example.com:443/a.png"), null);
   assert.equal(remoteImageIssue("https://8.8.8.8/a.png"), null);
+  assert.equal(remoteImageIssue("https://[2002:0808:0808::1]/a.png"), null);
   // Real public addresses inside the same /16 as RFC 5737/6890 /24 ranges must pass.
   assert.equal(remoteImageIssue("https://203.0.1.5/a.png"), null);
   assert.equal(remoteImageIssue("https://198.51.1.5/a.png"), null);
@@ -85,11 +93,31 @@ test("non-image and oversized responses are rejected", async () => {
 });
 
 test("image/jpg normalizes to image/jpeg and octet-stream falls back to path extension", async () => {
-  const jpg = await fetchRemoteImage("https://example.com/photo", async () => response({ headers: { "content-type": "image/jpg; charset=binary" } }));
+  const jpg = await fetchRemoteImage("https://example.com/photo", async () => response({
+    arrayBuffer: JPEG_BYTES.slice().buffer,
+    headers: { "content-type": "image/jpg; charset=binary" },
+  }));
   assert.equal(jpg.mime, "image/jpeg");
 
   const oss = await fetchRemoteImage("https://example.com/diagram.png?token=1", async () => response({ headers: { "content-type": "application/octet-stream" } }));
   assert.equal(oss.mime, "image/png");
 
   await assert.rejects(fetchRemoteImage("https://example.com/blob", async () => response({ headers: { "content-type": "application/octet-stream" } })), /不是可转换的图片/);
+});
+
+test("spoofed image content-type and image/tiff are rejected", async () => {
+  await assert.rejects(
+    fetchRemoteImage("https://example.com/fake.png", async () => response({
+      arrayBuffer: new TextEncoder().encode("<html>not an image</html>").buffer,
+      headers: { "content-type": "image/png" },
+    })),
+    /不是有效的图片文件/,
+  );
+  await assert.rejects(
+    fetchRemoteImage("https://example.com/photo.tiff", async () => response({
+      arrayBuffer: new Uint8Array([0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00]).buffer,
+      headers: { "content-type": "image/tiff" },
+    })),
+    /不是可转换的图片/,
+  );
 });

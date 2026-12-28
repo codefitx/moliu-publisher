@@ -584,3 +584,47 @@ test("readImageDimensions ignores invalid EXIF orientation 0 in first APP1 and r
   view.setUint16(pos, 1000, false); pos += 2;
   assert.deepEqual(readImageDimensions(jpg, "image/jpeg"), { width: 2000, height: 1000 });
 });
+
+test("quantized PNG-8 that shrinks a PNG-32 skips redundant 32-bit canvas.toBlob('image/png')", async () => {
+  let pngBlobCalls = 0;
+  // Create a 200x200 image with >256 colors (so exactColors === null) and large flat areas (so isGraphic === true)
+  const w = 200, h = 200;
+  const rgba = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const i = (y * w + x) * 4;
+      if (y < 20 && x < 20) {
+        // 400 unique colors in top-left corner (> 256)
+        rgba[i] = x * 12;
+        rgba[i + 1] = y * 12;
+        rgba[i + 2] = (x + y) * 5;
+        rgba[i + 3] = 255;
+      } else {
+        rgba[i] = 248; rgba[i + 1] = 248; rgba[i + 2] = 248; rgba[i + 3] = 255;
+      }
+    }
+  }
+  const raw = makePngHeader(w, h, 250 * 1024, 6);
+  globalThis.createImageBitmap = async () => ({ width: w, height: h, close() {} });
+  globalThis.createEl = () => ({
+    width: 0,
+    height: 0,
+    getContext: () => ({
+      imageSmoothingEnabled: true,
+      imageSmoothingQuality: "high",
+      drawImage() {},
+      clearRect() {},
+      fillRect() {},
+      fillStyle: "",
+      getImageData: () => ({ data: rgba }),
+    }),
+    toBlob(resolve, mime) {
+      if (mime === "image/png") pngBlobCalls += 1;
+      resolve(new Blob([new Uint8Array(240 * 1024)], { type: mime }));
+    },
+  });
+  const res = await optimizeImage(raw, "image/png", { preset: "wechat-hd" });
+  assert.equal(res.transformed, true);
+  assert.equal(res.mime, "image/png");
+  assert.equal(pngBlobCalls, 0);
+});

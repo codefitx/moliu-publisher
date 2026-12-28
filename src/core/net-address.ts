@@ -49,14 +49,22 @@ export function isPrivateIpv6(host: string): boolean {
   const leadingZeros = (count: number) => parts.slice(0, count).every(part => part === 0);
   if (parts.every(part => part === 0) || (leadingZeros(7) && parts[7] === 1)) return true;
   const first = parts[0];
-  if ((first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xff00) === 0xff00) return true;
+  if ((first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xffc0) === 0xfec0 || (first & 0xff00) === 0xff00) return true;
   // Documentation (2001:db8::/32) and discard-only (100::/64) ranges.
   if (parts[0] === 0x2001 && parts[1] === 0x0db8) return true;
   if (parts[0] === 0x0100 && parts[1] === 0 && parts[2] === 0 && parts[3] === 0) return true;
+  // Local-use NAT64 prefix (64:ff9b:1::/48, RFC 8215).
+  if (parts[0] === 0x0064 && parts[1] === 0xff9b && parts[2] === 0x0001) return true;
   // NAT64 well-known prefix (64:ff9b::/96) embedding a private IPv4 address.
   if (parts[0] === 0x0064 && parts[1] === 0xff9b && parts[2] === 0 && parts[3] === 0 && parts[4] === 0 && parts[5] === 0) {
     return isPrivateIpv4(`${parts[6] >> 8}.${parts[6] & 255}.${parts[7] >> 8}.${parts[7] & 255}`);
   }
+  // 6to4 prefix (2002::/16) embedding a private IPv4 address.
+  if (parts[0] === 0x2002) {
+    return isPrivateIpv4(`${parts[1] >> 8}.${parts[1] & 255}.${parts[2] >> 8}.${parts[2] & 255}`);
+  }
+  // SIIT IPv4-translated prefix (::ffff:0:0/96, RFC 6890 non-globally-reachable).
+  if (leadingZeros(4) && parts[4] === 0xffff && parts[5] === 0) return true;
   if (leadingZeros(5) && (parts[5] === 0 || parts[5] === 0xffff)) {
     return isPrivateIpv4(`${parts[6] >> 8}.${parts[6] & 255}.${parts[7] >> 8}.${parts[7] & 255}`);
   }

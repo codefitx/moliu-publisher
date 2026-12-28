@@ -40,6 +40,7 @@ async function measurePreflightNow(html: string, bodyStyle: string): Promise<Pre
   host.append(wrapper);
   document.body.append(host);
   try {
+    await waitForDataImages(wrapper);
     for (const width of MEASURE_WIDTHS) {
       host.style.width = `${width}px`;
       await nextFrame();
@@ -50,6 +51,24 @@ async function measurePreflightNow(html: string, bodyStyle: string): Promise<Pre
     host.remove();
   }
   return issues;
+}
+
+async function waitForDataImages(container: HTMLElement, timeoutMs = 500): Promise<void> {
+  const pending = [...container.querySelectorAll<HTMLImageElement>("img")]
+    .filter((image) => /^data:image\//i.test(image.getAttribute("src") ?? "") && !image.complete && typeof image.decode === "function");
+  if (!pending.length) return;
+  let timer: number | undefined;
+  const timeout = new Promise<void>((resolve) => {
+    timer = window.setTimeout(resolve, timeoutMs);
+  });
+  try {
+    await Promise.race([
+      Promise.allSettled(pending.map((image) => image.decode())).then(() => undefined),
+      timeout,
+    ]);
+  } finally {
+    if (timer !== undefined) window.clearTimeout(timer);
+  }
 }
 
 function articleRoot(wrapper: HTMLElement): HTMLElement {

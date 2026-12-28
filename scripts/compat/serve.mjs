@@ -112,7 +112,7 @@ await build({
           namespace: "test",
         }));
         b.onLoad({ filter: /.*/, namespace: "test" }, () => ({
-          contents: `export class TFile {constructor(path){this.path=path;this.basename=path.replace(/\\.[^.]+$/,'');this.extension=path.split('.').pop()}};export const normalizePath = p=>p.replace(/^\\/+/,'');`,
+          contents: `export class TFile {constructor(path){this.path=path;this.basename=path.replace(/\\.[^.]+$/,'');this.extension=path.split('.').pop()}};export const normalizePath = p=>p.replace(/^\\/+/,'');export async function loadMermaid(){return (await import('mermaid')).default;}`,
         }));
       },
     },

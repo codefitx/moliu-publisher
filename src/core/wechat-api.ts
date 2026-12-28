@@ -141,14 +141,15 @@ export class WechatClient {
   private token = "";
   private expiresAt = 0;
   private tokenPromise: Promise<string> | null = null;
+  private preferLegacyToken = false;
 
   constructor(private options: WechatClientOptions) {}
 
-  async getAccessToken(force = false): Promise<string> {
+  async getAccessToken(force = false, forceRefresh = false): Promise<string> {
     if (!this.options.appId.trim() || !this.options.secret.trim()) throw new WechatApiError("请先配置公众号 AppID 和 AppSecret。");
     if (!force && this.token && this.now() < this.expiresAt) return this.token;
     if (this.tokenPromise) return this.tokenPromise;
-    this.tokenPromise = this.fetchAccessToken().finally(() => { this.tokenPromise = null; });
+    this.tokenPromise = this.fetchAccessToken(forceRefresh).finally(() => { this.tokenPromise = null; });
     return this.tokenPromise;
   }
 
@@ -265,15 +266,44 @@ export class WechatClient {
     return token ? { [WECHAT_PROXY_TOKEN_HEADER]: token } : undefined;
   }
 
-  private async fetchAccessToken(): Promise<string> {
-    const url = `${this.apiPrefix()}/token?grant_type=client_credential&appid=${encodeURIComponent(this.options.appId.trim())}&secret=${encodeURIComponent(this.options.secret.trim())}`;
-    const data = await this.requestJson(url, "GET");
+  private async fetchAccessToken(forceRefresh = false): Promise<string> {
+    let data: Record<string, unknown>;
+    if (this.preferLegacyToken) {
+      data = await this.fetchLegacyToken();
+    } else {
+      try {
+        data = await this.requestJson(
+          `${this.apiPrefix()}/stable_token`,
+          "POST",
+          JSON.stringify({
+            grant_type: "client_credential",
+            appid: this.options.appId.trim(),
+            secret: this.options.secret.trim(),
+            force_refresh: forceRefresh,
+          }),
+          "application/json; charset=utf-8",
+        );
+      } catch (error) {
+        const isMissingStableEndpoint = this.usesCustomBase()
+          && error instanceof WechatApiError
+          && error.code === undefined
+          && /HTTP (?:404|405)\b/.test(error.message);
+        if (!isMissingStableEndpoint) throw error;
+        data = await this.fetchLegacyToken();
+        this.preferLegacyToken = true;
+      }
+    }
     if (typeof data.access_token !== "string" || !data.access_token) throw new WechatApiError("微信没有返回 access_token，请检查 AppID 和 AppSecret。");
     const expires = Number(data.expires_in);
     const lifetime = Number.isFinite(expires) && expires > 0 ? expires : 7200;
     this.token = data.access_token;
     this.expiresAt = this.now() + Math.max(60, lifetime - 300) * 1000;
     return this.token;
+  }
+
+  private fetchLegacyToken(): Promise<Record<string, unknown>> {
+    const url = `${this.apiPrefix()}/token?grant_type=client_credential&appid=${encodeURIComponent(this.options.appId.trim())}&secret=${encodeURIComponent(this.options.secret.trim())}`;
+    return this.requestJson(url, "GET");
   }
 
   private async requestWithToken(url: string, method: string, body?: string | ArrayBuffer, contentType?: string): Promise<Record<string, unknown>> {
@@ -286,7 +316,7 @@ export class WechatClient {
           this.token = "";
           this.expiresAt = 0;
         }
-        const fresh = await this.getAccessToken(this.token === "");
+        const fresh = await this.getAccessToken(this.token === "", true);
         return this.requestJson(withToken(url, fresh), method, body, contentType);
       }
       throw error;
@@ -317,9 +347,15 @@ export class WechatClient {
       if (response.status === 404) {
         throw new WechatApiError("中转地址路径无效（HTTP 404），请检查微信 API 中转地址。");
       }
+      if (response.status === 405) {
+        throw new WechatApiError("中转地址不支持当前请求方法（HTTP 405），请检查微信 API 中转地址。");
+      }
     }
     if (!data) throw new WechatApiError(`微信接口返回了无法解析的响应（HTTP ${response.status}）。`, undefined, undefined, unknownResult);
-    if (isWechatError) throw toWechatError(data);
+    if (isWechatError) {
+      const error = toWechatError(data);
+      throw new WechatApiError(this.redact(error.message), error.code, error.ip, error.unknownResult);
+    }
     if (response.status >= 400) throw new WechatApiError(`微信接口请求失败（HTTP ${response.status}）。`, undefined, undefined, unknownResult && response.status >= 500);
     return data;
   }

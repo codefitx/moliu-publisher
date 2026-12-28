@@ -3,7 +3,8 @@ if (typeof globalThis.window === "undefined") globalThis.window = globalThis;
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
-import { draftDigest, prepareDraft, remoteImageHosts, remoteImageProblem, savePreparedDraft } from "../src/core/wechat-draft.ts";
+import { draftDigest, draftDigestFromBody, prepareDraft, remoteImageHosts, remoteImageProblem, savePreparedDraft } from "../src/core/wechat-draft.ts";
+import { renderDocumentOutput } from "../src/core/markdown.ts";
 import { WechatApiError } from "../src/core/wechat-api.ts";
 
 const dom = new JSDOM();
@@ -369,6 +370,39 @@ test("draftDigest only matches the title in the top header lines", () => {
   const plain = "第一段。\n第二段。\n第三段。\n小结标题\n第四段正文。";
   assert.equal(draftDigest(plain, "小结标题"), "第一段。 第二段。 第三段。 小结标题 第四段正文。");
   assert.equal(draftDigest("栏目\n小结标题\n作者\n正文。", "小结标题", "作者"), "正文。");
+});
+
+test("prepareDraft prefers bodyPlainText so header decorations and footer never leak into digest", async () => {
+  const rendered = renderDocumentOutput(
+    "第一段正文。\n\n第二段正文。",
+    "文章标题",
+    "老卫工坊",
+    "老卫",
+    "技术随笔",
+    "03",
+    undefined,
+    { showTitle: false, showAccount: true, bodySignature: "文 / 老卫", footerEnabled: true, footerText: "底部签名", legacyDecorations: false },
+  );
+  assert.match(rendered.plainText, /技术随笔/);
+  assert.match(rendered.plainText, /底部签名/);
+  assert.equal(rendered.bodyPlainText.includes("技术随笔"), false);
+  assert.equal(rendered.bodyPlainText.includes("老卫工坊"), false);
+  assert.equal(rendered.bodyPlainText.includes("底部签名"), false);
+
+  const fake = client();
+  const prepared = await prepareDraft({
+    title: "文章标题",
+    author: "老卫",
+    html: rendered.html,
+    plainText: rendered.plainText,
+    bodyPlainText: rendered.bodyPlainText,
+    images: [],
+    coverBytes: new Uint8Array([1]).buffer,
+    coverMime: "image/png",
+    client: fake,
+  });
+  assert.equal(prepared.article.digest, "第一段正文。 第二段正文。");
+  assert.equal(draftDigestFromBody("   \n ", "纯图文章标题"), "纯图文章标题");
 });
 
 test("prepareDraft updates data-w for resized local images and transferred remote images", async () => {

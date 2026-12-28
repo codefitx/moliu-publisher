@@ -386,7 +386,7 @@ export async function optimizeImage(bytes: Uint8Array, mime: string, options: Im
           best = pickSmaller(best, candidate);
           if (
             fitsLimit(candidate) &&
-            (analysis?.exactColors != null || quantized.byteLength <= Math.min(bytes.byteLength * 0.65, 256 * 1024))
+            (analysis?.exactColors != null || quantized.byteLength < bytes.byteLength || sourceMime !== "image/png" || w < bitmap.width)
           ) {
             return candidate;
           }

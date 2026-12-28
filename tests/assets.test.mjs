@@ -9,24 +9,23 @@ const result = await build({
   format: "esm", platform: "node",
   plugins: [{ name: "host-adapter", setup(build) {
     build.onResolve({ filter: /^obsidian$/ }, () => ({ path: "obsidian", namespace: "test" }));
-    build.onResolve({ filter: /^mermaid$/ }, () => ({ path: "mermaid", namespace: "test" }));
     build.onResolve({ filter: /^\.\/cover$/ }, () => ({ path: "cover-stub", namespace: "test" }));
     build.onLoad({ filter: /.*/, namespace: "test" }, args => {
       if (args.path === "obsidian") return { contents: `
         export class TFile {}
         globalThis.__MoliuTestFile = TFile;
-        export function normalizePath(value) {
-          return value.replace(/\\\\/g, "/").replace(/^\\/+|\\/+$/g, "").replace(/\\/{2,}/g, "/");
+        export async function loadMermaid() {
+          if (globalThis.__moliuLoadMermaid) return globalThis.__moliuLoadMermaid();
+          return {
+            initialize(config) { globalThis.__moliuMermaidInitialize?.(config); },
+            mermaidAPI: { reset() { globalThis.__moliuMermaidResets = (globalThis.__moliuMermaidResets || 0) + 1; } },
+            async render(id, code, container) {
+              globalThis.__moliuMermaidRenders?.push({ id, code, container });
+              if (globalThis.__moliuMermaidRender) return globalThis.__moliuMermaidRender(id, code, container);
+              return { svg: '<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>' };
+            },
+          };
         }
-      ` };
-      if (args.path === "mermaid") return { contents: `
-        export default {
-          initialize(config) { globalThis.__moliuMermaidInitialize?.(config); },
-          async render(id, code) {
-            if (globalThis.__moliuMermaidRender) return globalThis.__moliuMermaidRender(id, code);
-            return { svg: '<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>' };
-          },
-        };
       ` };
       return { contents: `
         export const contentHash = value => "test-hash";
@@ -207,24 +206,33 @@ test('Obsidian pasted image names with spaces are read next to paragraph text', 
 });
 
 test('Mermaid initialization failures are retryable and rendering errors are actionable', async () => {
-  const files = new Map();
   const localApp = app();
-  localApp.fileManager.getAvailablePathForAttachment = async name => `assets/${name}`;
-  localApp.vault.getFileByPath = path => files.get(path) ?? null;
-  localApp.vault.createBinary = async path => {
-    const file = new globalThis.__MoliuTestFile();
-    Object.assign(file, { path, basename: path.split('/').pop()?.replace(/\.[^.]+$/, '') || path, extension: 'png' });
-    files.set(path, file);
-  };
+  let createCalls = 0;
+  localApp.vault.createBinary = async () => { createCalls += 1; };
   const previousParser = globalThis.DOMParser;
+  const previousLoad = globalThis.__moliuLoadMermaid;
   const previousInitialize = globalThis.__moliuMermaidInitialize;
   const previousRender = globalThis.__moliuMermaidRender;
+  const previousRenders = globalThis.__moliuMermaidRenders;
+  const previousResets = globalThis.__moliuMermaidResets;
+  let loads = 0;
   let initializations = 0;
-  let lastInitConfig;
-  globalThis.__moliuMermaidInitialize = (config) => {
-    initializations += 1;
-    lastInitConfig = config;
-    if (initializations === 1) throw Error('temporary init failure');
+  const renders = [];
+  globalThis.__moliuMermaidRenders = renders;
+  globalThis.__moliuMermaidResets = 0;
+  globalThis.__moliuMermaidInitialize = () => { initializations += 1; };
+  globalThis.__moliuLoadMermaid = async () => {
+    loads += 1;
+    if (loads === 1) throw Error('temporary init failure');
+    return {
+      initialize: () => { initializations += 1; },
+      mermaidAPI: { reset() { globalThis.__moliuMermaidResets += 1; } },
+      async render(id, code, container) {
+        globalThis.__moliuMermaidRenders?.push({ id, code, container });
+        if (globalThis.__moliuMermaidRender) return globalThis.__moliuMermaidRender(id, code, container);
+        return { svg: '<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>' };
+      },
+    };
   };
   globalThis.DOMParser = class {
     parseFromString() {
@@ -232,22 +240,33 @@ test('Mermaid initialization failures are retryable and rendering errors are act
     }
   };
   const source = '```mermaid\nflowchart LR\nA-->B\n```';
+  const source2 = '```mermaid\nflowchart LR\nC-->D\n```';
   try {
     await assert.rejects(prepareAssets(localApp, note, source), /Mermaid 初始化失败：temporary init failure/);
     const prepared = await prepareAssets(localApp, note, source);
-    assert.equal(initializations, 2);
-    assert.equal(lastInitConfig?.suppressErrorRendering, true);
+    assert.equal(loads, 2);
+    assert.equal(initializations, 0);
+    assert.equal(createCalls, 0);
+    assert.deepEqual(prepared.assets, []);
+    assert.match(renders[0].code, /^%%\{init: \{"theme":"neutral"/);
+    assert.equal(globalThis.__moliuMermaidResets, 1);
     assert.equal(prepared.images[0].dataUrl, 'data:image/png;base64,AQID');
-    files.clear();
     globalThis.__moliuMermaidRender = async () => { throw Error('parse detail'); };
-    await assert.rejects(prepareAssets(localApp, note, source), /Mermaid 图表渲染失败：parse detail/);
+    await assert.rejects(prepareAssets(localApp, note, source2), /Mermaid 图表渲染失败：parse detail/);
+    assert.equal(globalThis.__moliuMermaidResets, 2);
   } finally {
     if (previousParser === undefined) delete globalThis.DOMParser;
     else globalThis.DOMParser = previousParser;
+    if (previousLoad === undefined) delete globalThis.__moliuLoadMermaid;
+    else globalThis.__moliuLoadMermaid = previousLoad;
     if (previousInitialize === undefined) delete globalThis.__moliuMermaidInitialize;
     else globalThis.__moliuMermaidInitialize = previousInitialize;
     if (previousRender === undefined) delete globalThis.__moliuMermaidRender;
     else globalThis.__moliuMermaidRender = previousRender;
+    if (previousRenders === undefined) delete globalThis.__moliuMermaidRenders;
+    else globalThis.__moliuMermaidRenders = previousRenders;
+    if (previousResets === undefined) delete globalThis.__moliuMermaidResets;
+    else globalThis.__moliuMermaidResets = previousResets;
   }
 });
 
@@ -277,29 +296,26 @@ test('percentage SVG dimensions without viewBox fall back to 800x600', async () 
   }
 });
 
-test('cached Mermaid PNGs are read once and referenced via lightweight placeholders', async () => {
-  const files = new Map();
-  let binaryReads = 0;
+test('Mermaid diagrams are cached in memory per vault without writing PNG files to attachments', async () => {
+  let createCalls = 0;
+  const renders = [];
   const localApp = app();
-  localApp.fileManager.getAvailablePathForAttachment = async name => `assets/${name}`;
-  localApp.vault.getFileByPath = path => files.get(path) ?? null;
-  localApp.vault.readBinary = async () => { binaryReads += 1; return new Uint8Array([1, 2, 3]); };
-  localApp.vault.createBinary = async path => {
-    const file = new globalThis.__MoliuTestFile();
-    Object.assign(file, { path, basename: path.split('/').pop()?.replace(/\.[^.]+$/, '') || path, extension: 'png', stat: { mtime: 1000, size: 3 } });
-    files.set(path, file);
-  };
+  localApp.vault.createBinary = async () => { createCalls += 1; };
   const previousParser = globalThis.DOMParser;
+  const previousRenders = globalThis.__moliuMermaidRenders;
+  globalThis.__moliuMermaidRenders = renders;
   globalThis.DOMParser = class {
     parseFromString() {
       return { documentElement: { getAttribute: name => name === 'viewBox' ? '0 0 10 10' : null } };
     }
   };
-  const source = '```mermaid\nflowchart LR\nA-->B\n```';
+  const source = '```mermaid\nflowchart LR\nX-->Y\n```';
   try {
     const first = await prepareAssets(localApp, note, source);
     const second = await prepareAssets(localApp, note, source);
-    assert.equal(binaryReads, 1);
+    assert.equal(createCalls, 0);
+    assert.equal(renders.length, 1);
+    assert.deepEqual(first.assets, []);
     assert.equal(first.content.includes('data:image/png;base64,'), false);
     assert.equal(first.images[0].kind, 'embedded');
     assert.equal(first.images[0].dataUrl, 'data:image/png;base64,AQID');
@@ -308,6 +324,8 @@ test('cached Mermaid PNGs are read once and referenced via lightweight placehold
   } finally {
     if (previousParser === undefined) delete globalThis.DOMParser;
     else globalThis.DOMParser = previousParser;
+    if (previousRenders === undefined) delete globalThis.__moliuMermaidRenders;
+    else globalThis.__moliuMermaidRenders = previousRenders;
   }
 });
 
@@ -343,11 +361,9 @@ test('Mermaid and SVG assets honor imageOptimization preset instead of hardcodin
   const prevBitmap = globalThis.createImageBitmap;
   const prevCreateEl = globalThis.createEl;
   const prevParser = globalThis.DOMParser;
-  const files = new Map();
+  const prevSvgToPng = globalThis.__moliuSvgToPng;
   const localApp = app();
-  localApp.fileManager.getAvailablePathForAttachment = async name => `assets/${name}`;
-  localApp.vault.getFileByPath = path => files.get(path) ?? null;
-  localApp.vault.readBinary = async () => {
+  globalThis.__moliuSvgToPng = async () => {
     const big = new Uint8Array(400 * 1024);
     big.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
     const v = new DataView(big.buffer);
@@ -356,12 +372,7 @@ test('Mermaid and SVG assets honor imageOptimization preset instead of hardcodin
     v.setUint32(16, 2200, false);
     v.setUint32(20, 800, false);
     big[25] = 6;
-    return big;
-  };
-  localApp.vault.createBinary = async path => {
-    const file = new globalThis.__MoliuTestFile();
-    Object.assign(file, { path, basename: path, extension: 'png', stat: { mtime: 1000, size: 400 * 1024 } });
-    files.set(path, file);
+    return big.buffer;
   };
   let decodeCalls = 0;
   globalThis.createImageBitmap = async () => { decodeCalls += 1; return { width: 2200, height: 800, close() {} }; };
@@ -386,13 +397,14 @@ test('Mermaid and SVG assets honor imageOptimization preset instead of hardcodin
     }
   };
   try {
-    const prepared = await prepareAssets(localApp, note, '```mermaid\nflowchart LR\nA-->B\n```', { imageOptimization: 'wechat-hd' });
+    const prepared = await prepareAssets(localApp, note, '```mermaid\nflowchart LR\nOPT-->B\n```', { imageOptimization: 'wechat-hd' });
     assert.equal(decodeCalls, 1);
     assert.equal(prepared.images[0].optimized, true);
     assert.equal(prepared.images[0].width, 1440);
   } finally {
     globalThis.createImageBitmap = prevBitmap;
     globalThis.createEl = prevCreateEl;
+    globalThis.__moliuSvgToPng = prevSvgToPng;
     if (prevParser === undefined) delete globalThis.DOMParser;
     else globalThis.DOMParser = prevParser;
   }

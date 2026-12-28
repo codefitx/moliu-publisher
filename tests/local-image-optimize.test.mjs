@@ -762,3 +762,87 @@ test("applyLocalImageOptimization does not trash original when same-stem wikilin
   assert.equal(store.has(oldFile.path), true);
   assert.equal(store.has(newPath), false);
 });
+
+test("rewriteImageReference updates images in loose nested lists and tab sub-lists while protecting quoted fences", () => {
+  const input = [
+    "![top](diagram.png)",
+    "",
+    "- Step 1",
+    "",
+    "    ![nested](diagram.png)",
+    "",
+    "- Step 2",
+    "",
+    "\t- Sub ![tabbed](diagram.png)",
+    "",
+    "> ```md",
+    "> ![quoted-example](diagram.png)",
+    "> ```",
+  ].join("\n");
+  const expected = [
+    "![top](diagram.jpg)",
+    "",
+    "- Step 1",
+    "",
+    "    ![nested](diagram.jpg)",
+    "",
+    "- Step 2",
+    "",
+    "\t- Sub ![tabbed](diagram.jpg)",
+    "",
+    "> ```md",
+    "> ![quoted-example](diagram.png)",
+    "> ```",
+  ].join("\n");
+  assert.equal(rewriteImageReference(input, "diagram.png", "diagram.jpg"), expected);
+});
+
+test("planLocalImageOptimization omits originalData and applyLocalImageOptimization skips stale modified files", async () => {
+  const note = new TFile("posts/a.md");
+  const img = new TFile("posts/assets/photo.png");
+  img.stat = { mtime: 1000, size: 600 * 1024 };
+  const raw = makePngHeader(1600, 1000, 600 * 1024);
+  const files = new Map([[img.path, img]]);
+  let writes = 0;
+  const app = {
+    fileManager: { trashFile: async () => { writes += 1; } },
+    vault: {
+      getFileByPath: (p) => files.get(p) ?? null,
+      getAbstractFileByPath: (p) => files.get(p) ?? null,
+      getFiles: () => [img],
+      readBinary: async () => raw.buffer,
+      createBinary: async () => { writes += 1; },
+      modifyBinary: async () => { writes += 1; },
+    },
+    metadataCache: {
+      getFirstLinkpathDest: (link) => (link === "assets/photo.png" ? img : null),
+    },
+  };
+  const prevBitmap = globalThis.createImageBitmap;
+  const prevCreateEl = globalThis.createEl;
+  globalThis.createImageBitmap = async () => ({ width: 1600, height: 1000, close() {} });
+  globalThis.createEl = () => ({
+    width: 0,
+    height: 0,
+    getContext: () => ({ imageSmoothingEnabled: true, imageSmoothingQuality: "high", drawImage() {}, clearRect() {}, fillRect() {}, fillStyle: "" }),
+    toBlob(resolve, mime) { resolve(new Blob([new Uint8Array(80 * 1024)], { type: mime })); },
+  });
+  try {
+    const plan = await planLocalImageOptimization(app, note, "![](assets/photo.png)", { coverPath: null }, "wechat-hd");
+    assert.equal(plan.items.length, 1);
+    assert.equal(plan.items[0].originalData, undefined);
+    assert.equal(plan.items[0].sourceMtime, 1000);
+    assert.equal(plan.items[0].sourceSize, 600 * 1024);
+
+    // Simulate file replaced on disk while modal was open
+    img.stat = { mtime: 2000, size: 650 * 1024 };
+    const result = await applyLocalImageOptimization(app, note, plan.items, { moveOriginalToTrash: true });
+    assert.equal(result.applied, 0);
+    assert.equal(result.failed, 1);
+    assert.match(result.errors[0], /已被修改/);
+    assert.equal(writes, 0);
+  } finally {
+    globalThis.createImageBitmap = prevBitmap;
+    globalThis.createEl = prevCreateEl;
+  }
+});

@@ -127,3 +127,19 @@ test("paste self-check modal clears a cross-realm target without Obsidian's .emp
   assert.match(modal.reportEl.textContent, /还没有粘贴内容/);
   iframeDom.window.close();
 });
+
+test("paste self-check modal clear() cancels a pending inspectTimer", () => {
+  const modal = new PasteCheckModal({}, original, "标题");
+  modal.onOpen();
+  let clearedId = null;
+  const origClear = modal.contentEl.win.clearTimeout;
+  modal.contentEl.win.clearTimeout = (id) => { clearedId = id; };
+  try {
+    modal.inspectTimer = 42;
+    modal.clear();
+    assert.equal(clearedId, 42);
+    assert.equal(modal.inspectTimer, null);
+  } finally {
+    modal.contentEl.win.clearTimeout = origClear;
+  }
+});

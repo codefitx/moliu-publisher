@@ -67,12 +67,18 @@ export default class EditorialPublisherPlugin extends Plugin {
     const snapshot: unknown = JSON.parse(JSON.stringify({ ...this.settings, schemaVersion: 2, sidebarInitialized: this.sidebarInitialized, drafts: this.drafts }));
     return this.writes.write(() => this.saveData(snapshot));
   }
-  saveArticleDraft(path: string, draft: ArticleDraft): Promise<void> {
+  saveArticleDraft(path: string, draft: ArticleDraft, sourceView?: EditorialWorkspaceView): Promise<void> {
     if (this.unloaded) {
       return Promise.reject(new Error("插件已重新加载，本篇排版记录未写入。"));
     }
     this.drafts[path] = { ...draft };
-    return this.persist({ throwOnUnloaded: true });
+    const result = this.persist({ throwOnUnloaded: true });
+    for (const leaf of this.app.workspace.getLeavesOfType(WORKSPACE_VIEW_TYPE)) {
+      if (leaf.view instanceof EditorialWorkspaceView && leaf.view !== sourceView) {
+        leaf.view.handleExternalSettingsChange(false);
+      }
+    }
+    return result;
   }
   getWechatCoverMediaId(appId: string, hash: string): string {
     return hash ? this.settings.wechatCoverMedia[`${appId}:${hash}`]?.mediaId ?? "" : "";

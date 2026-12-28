@@ -77,6 +77,7 @@ export async function executeDraftSave(options: DraftSaveOptions): Promise<void>
       author: draft.author,
       html: article.html,
       plainText: article.plainText,
+      bodyPlainText: article.bodyPlainText,
       images: article.images,
       coverBytes,
       coverMime,

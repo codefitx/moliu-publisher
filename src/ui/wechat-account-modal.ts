@@ -3,6 +3,8 @@ import type EditorialPublisherPlugin from "../main";
 import { normalizeWechatApiBaseUrl, WECHAT_PROXY_TOKEN_HEADER, WechatClient, WechatApiError } from "../core/wechat-api";
 import { copyPlainText } from "../core/clipboard";
 
+const DEFAULT_IP_SETTING_DESC = "直连微信或首次配置中转服务器时，都需要把出口 IP 加入白名单；复制排版不需要。优先检测微信接口实际看到的出口 IP。";
+
 export class WechatAccountModal extends Modal {
   private appId = "";
   private accountId = "";
@@ -83,6 +85,7 @@ export class WechatAccountModal extends Modal {
           this.detectingIp = false;
           this.publicIp = "";
           this.copyIpButton?.setDisabled(true);
+          this.ipSetting?.setDesc(DEFAULT_IP_SETTING_DESC);
         });
       });
 
@@ -118,7 +121,7 @@ export class WechatAccountModal extends Modal {
 
     this.ipSetting = new Setting(this.contentEl)
       .setName("IP 白名单辅助")
-      .setDesc("直连微信或首次配置中转服务器时，都需要把出口 IP 加入白名单；复制排版不需要。优先检测微信接口实际看到的出口 IP。")
+      .setDesc(DEFAULT_IP_SETTING_DESC)
       .addButton((button) => button.setButtonText("检测微信出口 IP").onClick(() => void this.detectIp()))
       .addButton((button) => {
         this.copyIpButton = button;
@@ -272,6 +275,7 @@ export class WechatAccountModal extends Modal {
       this.clearProxyToken = false;
       this.publicIp = "";
       this.copyIpButton?.setDisabled(true);
+      this.ipSetting?.setDesc(DEFAULT_IP_SETTING_DESC);
       this.secretInput?.setValue("");
       this.secretInput?.setPlaceholder("填写 AppSecret");
       this.secretSetting?.setDesc("只保存到 Obsidian SecretStorage，不写入 data.json。");

@@ -43,6 +43,7 @@ export interface PreparedArticle {
   markdown: string;
   html: string;
   plainText: string;
+  bodyPlainText?: string;
   assets: string[];
   images: ArticleImage[];
   imageSources: Record<string, string>;

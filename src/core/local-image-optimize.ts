@@ -26,8 +26,10 @@ export interface LocalImagePlanItem {
   originalHeight?: number;
   targetWidth?: number;
   targetHeight?: number;
-  originalData: Uint8Array;
+  originalData?: Uint8Array;
   optimizedData: Uint8Array;
+  sourceMtime?: number;
+  sourceSize?: number;
   savedBytes: number;
   savedPercent: number;
 }
@@ -525,6 +527,7 @@ export async function planLocalImageOptimization(
         }
       }
 
+      const stat = file.stat as Partial<TFile["stat"]> | undefined;
       items.push({
         file,
         oldPath: file.path,
@@ -541,8 +544,9 @@ export async function planLocalImageOptimization(
         originalHeight: result.originalHeight,
         targetWidth: result.width,
         targetHeight: result.height,
-        originalData: rawBytes,
         optimizedData: result.bytes,
+        ...(Number.isFinite(stat?.mtime) ? { sourceMtime: stat!.mtime } : {}),
+        ...(Number.isFinite(stat?.size) ? { sourceSize: stat!.size } : {}),
         savedBytes,
         savedPercent,
       });
@@ -552,6 +556,9 @@ export async function planLocalImageOptimization(
         name: file.name,
         reason: error instanceof Error ? error.message : String(error),
       });
+    }
+    if (targets.size > 1 && typeof window !== "undefined") {
+      await new Promise<void>((resolve) => { window.setTimeout(resolve, 0); });
     }
   }
 
@@ -588,21 +595,43 @@ export async function applyLocalImageOptimization(
     const item = items[i];
     options.onProgress?.(i + 1, items.length, item.file.name);
     const newBuf = new Uint8Array(item.optimizedData).buffer;
-    const origBuf = new Uint8Array(item.originalData).buffer;
     const hasCoverRef = item.isCover || (item.otherCoverNotePaths?.length ?? 0) > 0;
     try {
+      const currentFile = typeof app.vault.getFileByPath === "function"
+        ? app.vault.getFileByPath(item.oldPath)
+        : item.file;
+      if (typeof app.vault.getFileByPath === "function" && !currentFile && item.sourceMtime !== undefined) {
+        throw new Error("原图已不存在，已跳过，请重新分析");
+      }
+      const targetFile = currentFile instanceof TFile ? currentFile : item.file;
+      const currentStat = targetFile.stat as Partial<TFile["stat"]> | undefined;
+      if (
+        item.sourceMtime !== undefined &&
+        Number.isFinite(currentStat?.mtime) &&
+        (currentStat!.mtime !== item.sourceMtime ||
+          (item.sourceSize !== undefined && Number.isFinite(currentStat?.size) && currentStat!.size !== item.sourceSize))
+      ) {
+        throw new Error("原图在分析后已被修改，已跳过，请重新分析");
+      }
       if (item.targetPath === item.oldPath) {
         if (options.moveOriginalToTrash) {
-          await app.fileManager.trashFile(item.file);
+          const origBuf = item.originalData
+            ? new Uint8Array(item.originalData).buffer
+            : typeof app.vault.readBinary === "function"
+              ? await app.vault.readBinary(targetFile)
+              : null;
+          await app.fileManager.trashFile(targetFile);
           try {
             await app.vault.createBinary(item.oldPath, newBuf);
           } catch (createError) {
             let restored = false;
-            try {
-              await app.vault.createBinary(item.oldPath, origBuf);
-              restored = true;
-            } catch {
-              restored = false;
+            if (origBuf) {
+              try {
+                await app.vault.createBinary(item.oldPath, origBuf);
+                restored = true;
+              } catch {
+                restored = false;
+              }
             }
             if (restored && hasCoverRef && options.onCoverPathChange) {
               await options.onCoverPathChange(item.oldPath, item.oldPath, item.otherCoverNotePaths, true).catch(() => undefined);
@@ -615,7 +644,7 @@ export async function applyLocalImageOptimization(
             await options.onCoverPathChange(item.oldPath, item.oldPath, item.otherCoverNotePaths);
           }
         } else {
-          await app.vault.modifyBinary(item.file, newBuf);
+          await app.vault.modifyBinary(targetFile, newBuf);
         }
       } else {
         await app.vault.createBinary(item.targetPath, newBuf);
@@ -654,7 +683,7 @@ export async function applyLocalImageOptimization(
             coverChanged = true;
             await options.onCoverPathChange(item.oldPath, item.targetPath, item.otherCoverNotePaths);
           }
-          await app.fileManager.trashFile(item.file);
+          await app.fileManager.trashFile(targetFile);
         } catch (linkError) {
           if (coverChanged && hasCoverRef && options.onCoverPathChange) {
             await options.onCoverPathChange(item.targetPath, item.oldPath, item.otherCoverNotePaths, true).catch(() => undefined);

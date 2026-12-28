@@ -51,6 +51,7 @@ const result = await build({
       export const stripTitle = content => content;
       export const stripTitleWithMap = content => ({ body: content, lineMap: [] });
       export const renderDocument = (md, title) => title + ':' + md;
+      export const renderDocumentOutput = (md, title) => ({ html: title + ':' + md, plainText: title + ':' + md, bodyPlainText: md });
       export const plainTextFromHtml = html => html;
     ` }));
   }}],
@@ -1443,4 +1444,59 @@ test('interaction mutual-exclusion guards block overlapping optimize, cover, cop
   assert.equal(reads, 0);
   assert.equal(globalThis.__moliuWorkspaceNotices.length, 1);
   assert.match(globalThis.__moliuWorkspaceNotices[0], /正在复制/);
+});
+
+test('readSource reads unsaved open MarkdownView buffer when view.data matches disk baseline and ignores stale switches', async () => {
+  const p = plugin();
+  const v = view(p);
+  v.setArticleFile(A);
+  v.app.vault.cachedRead = async () => 'saved baseline';
+
+  // Matches disk baseline -> trusts unsaved editor buffer
+  v.app.workspace.getLeavesOfType = () => [{
+    view: { file: A, data: 'saved baseline', editor: { getValue: () => 'unsaved fresh edit' } },
+  }];
+  assert.equal(await v.readSource(A), 'unsaved fresh edit');
+
+  // preferDisk skips open editor buffer
+  assert.equal(await v.readSource(A, { preferDisk: true }), 'saved baseline');
+
+  // Mismatched view.data (stale mid-switch view) falls back to disk
+  v.app.workspace.getLeavesOfType = () => [{
+    view: { file: A, data: 'previous note body', editor: { getValue: () => 'previous note body' } },
+  }];
+  assert.equal(await v.readSource(A), 'saved baseline');
+});
+
+test('commitCover advances savedVersion so an earlier rejected saveDraft cannot clobber saved status', async () => {
+  const p = plugin();
+  const v = view(p);
+  v.statusEl = { setText(t) { this.text = t; }, setAttribute(k, val) { this[k] = val; } };
+  v.messageEl = {
+    hidden: true,
+    setText(t) { this.text = t; },
+    toggleClass() {},
+    show() { this.hidden = false; },
+    hide() { this.hidden = true; },
+    createEl() { return { addEventListener() {} }; },
+  };
+  v.setArticleFile(A);
+
+  let rejectOldSave;
+  let calls = 0;
+  p.saveArticleDraft = () => {
+    calls += 1;
+    if (calls === 1) return new Promise((_resolve, reject) => { rejectOldSave = reject; });
+    return Promise.resolve();
+  };
+
+  v.saveDraft();
+  await v.commitCover(A.path, cover.path);
+  assert.equal(v.statusEl.text, '排版已保存');
+  assert.equal(v.draftSaveFailed, false);
+
+  rejectOldSave(new Error('old save failed'));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(v.statusEl.text, '排版已保存');
+  assert.equal(v.draftSaveFailed, false);
 });

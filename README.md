@@ -24,7 +24,7 @@ Desktop only, requires **Obsidian 1.15.0+**. The plugin UI is currently in Simpl
   | **经典绿** (Classic Green) | Dual green bars, dashed rules | Illustrated posts |
   | **教程蓝** (Tutorial Blue) | Rule-framed headings, gridded tables | Technical guides |
 
-- **Code highlighting and Mermaid**: 25 built-in languages with preserved indentation and wrapped alignment. Bundles Mermaid 12.4.1 to turn flowcharts, sequence, class, and state diagrams into PNGs automatically.
+- **Code highlighting and Mermaid**: 25 built-in languages with preserved indentation and wrapped alignment. Uses Obsidian's built-in Mermaid engine (keeping the plugin lightweight) and renders diagrams in memory to crisp PNGs without leaving orphan files in your attachments folder.
 - **Images and covers**: Inlines local images and converts local SVGs to PNG. Export paths (copy body, save draft, ZIP bundle) apply content-aware auto-compression without touching source files: already-optimal images pass through untouched, UI screenshots use palette PNG-8 quantization to keep text sharp, and photos resize to high-quality JPEG. An explicit **优化当前文章本地图片** command previews per-image savings and moves originals to trash. In **图片与补图** (Images), copy single images to upload manually or export a ZIP bundle with an ordered checklist (external URLs are skipped). Generate `1800×766` PNG covers (`|` for manual line breaks, up to 3 lines) or import PNG, JPEG, or WebP files (≤ 10 MB).
 - **Phone preview and local checks**: Preview at adaptive, iPhone, or Android widths with a zoomable modal. Local checks catch structure issues, narrow-screen overflow, dark-mode contrast, image problems, and unclosed HTML comments, with a jump back to the source line. **粘贴测试** (Paste check) verifies that styles survived the clipboard.
 - **Direct draft sync (optional, free)**: Enter your AppID, Account ID (`gh_...`), and AppSecret to save straight to the WeChat draft box. **Drafts only, never publishes.** Local and HTTPS external images are uploaded and compressed automatically (animated GIFs become static). Includes an egress IP lookup for the WeChat whitelist.
@@ -56,7 +56,7 @@ Once listed in the Community Plugins directory, you can also install it directly
    - **Manual copy**: Click **复制标题** (Copy title) for the title field, then **复制正文** (Copy body) for the body editor. Use **复制这张图** or **导出补图材料** for any missing images.
 6. Save and reopen the draft in the WeChat backend to confirm images, preview with QR on iPhone and Android WeChat, then publish manually.
 
-Generated covers and Mermaid PNGs follow Obsidian's **Settings → Files and links → Default location for new attachments**.
+Generated covers follow Obsidian's **Settings → Files and links → Default location for new attachments**. Mermaid diagrams are rendered in memory and never pollute your attachments folder.
 
 ### Commands
 

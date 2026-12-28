@@ -75,3 +75,56 @@ test("dark-mode contrast measurement isolates background from host document.body
     dom.window.close();
   }
 });
+
+test("measurePreflight awaits data: image decode() before checking image width overflow", async () => {
+  const dom = new JSDOM("<!doctype html><html><body></body></html>");
+  const prev = {
+    document: globalThis.document,
+    window: globalThis.window,
+    DOMParser: globalThis.DOMParser,
+    getComputedStyle: globalThis.getComputedStyle,
+    NodeFilter: globalThis.NodeFilter,
+    HTMLElement: globalThis.HTMLElement,
+  };
+  let decoded = false;
+  Object.defineProperty(dom.window.HTMLImageElement.prototype, "decode", {
+    configurable: true,
+    value: async function () {
+      await new Promise((resolve) => dom.window.setTimeout(resolve, 10));
+      decoded = true;
+    },
+  });
+  Object.defineProperty(dom.window.HTMLImageElement.prototype, "complete", {
+    configurable: true,
+    get() { return false; },
+  });
+  Object.defineProperty(dom.window.HTMLImageElement.prototype, "naturalWidth", {
+    configurable: true,
+    get() { return decoded ? 1200 : 0; },
+  });
+  const origRect = dom.window.HTMLElement.prototype.getBoundingClientRect;
+  dom.window.HTMLElement.prototype.getBoundingClientRect = function () {
+    if (this.tagName === "IMG") return { left: 0, top: 0, right: 600, bottom: 300, width: 600, height: 300 };
+    return origRect.call(this);
+  };
+  Object.assign(globalThis, {
+    document: dom.window.document,
+    window: dom.window,
+    DOMParser: dom.window.DOMParser,
+    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+    NodeFilter: dom.window.NodeFilter,
+    HTMLElement: dom.window.HTMLElement,
+  });
+  try {
+    const issues = await measurePreflight('<section><img src="data:image/png;base64,AA=="></section>', "");
+    assert.equal(decoded, true);
+    assert.ok(issues.some((issue) => issue.id === "layout:overflow:320"));
+  } finally {
+    dom.window.HTMLElement.prototype.getBoundingClientRect = origRect;
+    for (const [key, value] of Object.entries(prev)) {
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+    }
+    dom.window.close();
+  }
+});

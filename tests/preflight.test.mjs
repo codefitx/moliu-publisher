@@ -450,3 +450,10 @@ test("preflight detail strings omit unmapped body line numbers", () => {
     assert.doesNotMatch(issue.detail ?? "", /第\s*\d+\s*行/);
   }
 });
+
+test("fenced code inside blockquotes does not trigger syntax false positives", () => {
+  const markdown = "> ```md\n> ==not highlight==\n> [[not wikilink]]\n> ```\n";
+  const report = runPreflight({ ...base, markdown });
+  assert.equal(report.issues.some((item) => item.id === "syntax:highlight"), false);
+  assert.equal(report.issues.some((item) => item.id === "syntax:wikilink"), false);
+});

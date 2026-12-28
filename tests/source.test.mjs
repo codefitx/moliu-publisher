@@ -44,3 +44,24 @@ test("empty YAML frontmatter protects only lines 1-2 and not following body text
   assert.equal(isWithinRanges(0, ranges), true);
   assert.equal(isWithinRanges(content.indexOf("第一段"), ranges), false);
 });
+
+test("loose nested lists and tab sub-lists are NOT treated as indented code", () => {
+  const content = "- Step 1\n\n    ![nested](a.png)\n\n- Step 2\n\n\t- Sub ![tabbed](b.png)\n";
+  const ranges = findProtectedRanges(content);
+  assert.equal(isWithinRanges(content.indexOf("a.png"), ranges), false);
+  assert.equal(isWithinRanges(content.indexOf("b.png"), ranges), false);
+});
+
+test("fenced code blocks inside blockquotes ARE protected", () => {
+  const content = "> ```md\n> ![example](a.png)\n> ```\n\n![real](b.png)\n";
+  const ranges = findProtectedRanges(content);
+  assert.equal(isWithinRanges(content.indexOf("a.png"), ranges), true);
+  assert.equal(isWithinRanges(content.indexOf("b.png"), ranges), false);
+});
+
+test("multi-line inline code spans ARE protected", () => {
+  const content = "before `line 1\n![[inside.png]]\nline 3` after\n\n![[outside.png]]\n";
+  const ranges = findProtectedRanges(content);
+  assert.equal(isWithinRanges(content.indexOf("inside.png"), ranges), true);
+  assert.equal(isWithinRanges(content.indexOf("outside.png"), ranges), false);
+});

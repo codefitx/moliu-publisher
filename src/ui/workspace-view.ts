@@ -2,28 +2,25 @@ import { FuzzySuggestModal, ItemView, MarkdownView, Modal, Notice, setIcon, TFil
 import type EditorialPublisherPlugin from "../main";
 import type { ArticleDraft, ArticleImage, PreparedArticle } from "../types";
 import { prepareArticle } from "../core/article";
-import { saveImportedCover } from "../core/attachments";
-import { copyImageToClipboard, copyPlainText, copyRichText } from "../core/clipboard";
+import { copyPlainText, copyRichText } from "../core/clipboard";
 import { remoteImageProblem } from "../core/wechat-draft";
 import { estimateDraftHtmlSize, normalizeWechatApiBaseUrl } from "../core/wechat-api";
-import { imageMime } from "../core/media";
-import { createImageBundle, handoffFilename, imageLocation, imageSummary } from "../core/image-handoff";
-import { applyLocalImageOptimization, formatBytes, planLocalImageOptimization, type LocalImagePlanItem } from "../core/local-image-optimize";
-import { generateCover } from "../core/cover";
-import { mergeIssues, preflightHash, runPreflight, summarize, type PreflightInput, type PreflightIssue, type PreflightReport } from "../core/preflight";
-import { measurePreflight } from "../core/preflight-measure";
+import { imageLocation, imageSummary } from "../core/image-handoff";
+import { formatBytes, type LocalImagePlanItem } from "../core/local-image-optimize";
+import { summarize, type PreflightInput, type PreflightReport } from "../core/preflight";
 import { draftMediaIdForAccount, newDraft, readDraft, record, refreshTitle, restoreDefaults } from "../core/drafts";
-import { extractTitle, imageReferences, plainTextFromHtml, renderDocument, stripTitleWithMap } from "../core/markdown";
+import { extractTitle, imageReferences, renderDocumentOutput, stripTitleWithMap } from "../core/markdown";
 import { getPublisherTheme, publisherThemes } from "../themes";
 import { PasteCheckModal } from "./paste-check-modal";
 import { DraftConfirmModal } from "./draft-confirm-modal";
 import { WechatAccountModal } from "./wechat-account-modal";
 import { buildDraftSummary, executeDraftSave, type DraftJob } from "./draft-delivery";
-import { openImagePreviewModal, renderImagesPanel, triggerBlobDownload } from "./images-panel";
-import { ImageOptimizeModal } from "./image-optimize-modal";
-import { formatPreflightReport, locateMeasuredIssue, renderPreflightPanel } from "./preflight-panel";
 import { PreviewSurface, type PreviewLayout, type PreviewMode } from "./preview";
 import { MOLIU_ICON } from "./brand";
+import { bodyLineOffset, draftsEqual, normalizeEol, WorkspaceInteractionState } from "./workspace-state";
+import { WorkspacePreflightController } from "./workspace-preflight";
+import { WorkspaceCoverController } from "./workspace-cover";
+import { WorkspaceLocalImagesController } from "./workspace-local-images";
 
 export const WORKSPACE_VIEW_TYPE = "editorial-publisher-workspace";
 
@@ -41,12 +38,6 @@ export class EditorialWorkspaceView extends ItemView {
   private imagesButton: HTMLButtonElement | null = null;
   private preflightButton: HTMLButtonElement | null = null;
   private preflightStatusEl: HTMLButtonElement | null = null;
-  private preflightReport: PreflightReport | null = null;
-  private preflightHashValue = "";
-  private preflightTimer: number | null = null;
-  private preflightVersion = 0;
-  private preflightChecking = false;
-  private preflightStale = false;
   private panelTitle: HTMLElement | null = null;
   private panelOpener: HTMLElement | null = null;
   private panelMode: "info" | "cover" | "images" | "preflight" | null = null;
@@ -81,16 +72,11 @@ export class EditorialWorkspaceView extends ItemView {
   private importButton: HTMLButtonElement | null = null;
   private copyButton: HTMLButtonElement | null = null;
   private draftButton: HTMLButtonElement | null = null;
-  private drafting = false;
-  private preparingDraft = false;
   private previewMode: PreviewMode = "web";
   private previewLayout: PreviewLayout = "reading";
   private following = true;
-  private busy = false;
-  private copying = false;
   private loading = false;
   private suppressSourceRefresh = false;
-  private optimizeModalOpen = false;
   private needsRefresh = false;
   private draftSaveFailed = false;
   private pendingExternalSync: { imageOptimizationChanged: boolean } | null = null;
@@ -109,17 +95,133 @@ export class EditorialWorkspaceView extends ItemView {
   private undo: ArticleDraft | null = null;
   private undoButton: HTMLButtonElement | null = null;
 
+  private readonly interaction = new WorkspaceInteractionState();
+  private readonly preflight: WorkspacePreflightController;
+  private readonly cover: WorkspaceCoverController;
+  private readonly localImages: WorkspaceLocalImagesController;
+
+  // Backwards-compatible accessors for state inspected by tests.
+  private get busy(): boolean { return this.interaction.busy; }
+  private set busy(value: boolean) { this.interaction.busy = value; }
+  private get copying(): boolean { return this.interaction.copying; }
+  private set copying(value: boolean) { this.interaction.copying = value; }
+  private get preparingDraft(): boolean { return this.interaction.preparingDraft; }
+  private set preparingDraft(value: boolean) { this.interaction.preparingDraft = value; }
+  private get drafting(): boolean { return this.interaction.drafting; }
+  private set drafting(value: boolean) { this.interaction.drafting = value; }
+  private get optimizeModalOpen(): boolean { return this.localImages.optimizeModalOpen; }
+  private set optimizeModalOpen(value: boolean) { this.localImages.optimizeModalOpen = value; }
+  private get preflightReport(): PreflightReport | null { return this.preflight.report; }
+  private set preflightReport(value: PreflightReport | null) { this.preflight.report = value; }
+  private get preflightStale(): boolean { return this.preflight.stale; }
+  private set preflightStale(value: boolean) { this.preflight.stale = value; }
+  get preflightTimer(): number | null { return this.preflight.timer; }
+
   constructor(leaf: WorkspaceLeaf, private plugin: EditorialPublisherPlugin) {
-    super(leaf); this.draft = newDraft(plugin.settings);
+    super(leaf);
+    this.draft = newDraft(plugin.settings);
+    this.preflight = new WorkspacePreflightController({
+      app: this.app,
+      getWindow: () => this.contentEl.win,
+      isClosed: () => this.closed,
+      isLoading: () => this.loading,
+      isPanelOpen: () => this.panelMode === "preflight",
+      getArticle: () => this.article,
+      getArticleFile: () => this.articleFile,
+      getDraft: () => this.draft,
+      getSourceBody: () => this.sourceBody,
+      toSourceLine: (bodyLine) => this.toSourceLine(bodyLine),
+      getPreflightButton: () => this.preflightButton,
+      getPreflightStatusEl: () => this.preflightStatusEl,
+      getPreflightPanel: () => this.preflightPanel,
+      onOpenPasteCheck: () => this.openPasteCheck(),
+      onSendDraft: () => void this.sendDraft(),
+      onOpenSource: (line) => void this.openSourceAt(line),
+      onOpenImages: (opener) => this.openPanel("images", this.imagesButton ?? opener),
+      onOpenCover: (opener) => this.openPanel("cover", this.shell?.querySelector<HTMLElement>('[data-panel="cover"]') ?? opener),
+      errorText: (error) => this.errorText(error),
+    });
+    this.cover = new WorkspaceCoverController({
+      app: this.app,
+      plugin: this.plugin,
+      contentEl: this.contentEl,
+      interaction: this.interaction,
+      isClosed: () => this.closed,
+      getArticleFile: () => this.articleFile,
+      getDraft: () => this.draft,
+      setDraft: (draft) => { this.draft = draft; },
+      getCoverElements: () => ({
+        empty: this.coverEmpty,
+        actions: this.coverActions,
+        image: this.coverImage,
+        info: this.coverInfo,
+        error: this.coverError,
+        input: this.coverInput,
+      }),
+      beginDraftPersist: () => this.beginDraftPersist(),
+      finishDraftPersist: (version, saved) => this.finishDraftPersist(version, saved),
+      saveDraftForPath: (path, draft) => this.saveDraftRecord(path, draft),
+      updateActions: () => this.updateActions(),
+      markPreflightStaleAndSchedule: () => {
+        this.preflightStale = true;
+        this.preflight.schedule();
+      },
+      openTrackedModal: (modal, onClose) => this.openTrackedModal(modal, onClose),
+      errorText: (error) => this.errorText(error),
+    });
+    this.localImages = new WorkspaceLocalImagesController({
+      app: this.app,
+      plugin: this.plugin,
+      contentEl: this.contentEl,
+      interaction: this.interaction,
+      isClosed: () => this.closed,
+      isLoading: () => this.loading,
+      getArticle: () => this.article,
+      getArticleFile: () => this.articleFile,
+      getDraft: () => this.draft,
+      getImagesPanel: () => this.imagesPanel,
+      readSource: (file) => this.readSource(file),
+      getSourceEditor: () => this.sourceEditor,
+      clearSourceEditor: () => { this.sourceEditor = null; },
+      setSuppressSourceRefresh: (suppressed) => { this.suppressSourceRefresh = suppressed; },
+      commitCover: (sourcePath, coverPath) => this.commitCover(sourcePath, coverPath),
+      refresh: (options) => this.refresh(options),
+      updateActions: () => this.updateActions(),
+      modalTracker: () => this.modalTracker(),
+      errorText: (error) => this.errorText(error),
+    });
   }
+
   getViewType(): string { return WORKSPACE_VIEW_TYPE; }
   getDisplayText(): string { return "墨流"; }
   getIcon(): string { return MOLIU_ICON; }
   shouldFollow(): boolean { return this.following; }
   hasPendingRefresh(): boolean { return this.needsRefresh || this.loading; }
+
+  private saveDraftRecord(path: string, draft: ArticleDraft): Promise<void> {
+    return this.plugin.saveArticleDraft(path, draft, this);
+  }
+  private beginDraftPersist(): number {
+    return ++this.savedVersion;
+  }
+  private finishDraftPersist(version: number, saved: boolean): void {
+    if (this.closed || version !== this.savedVersion) return;
+    const hadSaveError = this.draftSaveFailed;
+    this.draftSaveFailed = !saved;
+    if (saved) {
+      this.statusEl?.setText("排版已保存");
+      this.statusEl?.setAttribute("title", "本篇排版设置已保存到 Obsidian");
+      if (hadSaveError) this.messageEl?.hide();
+      this.flushPendingExternalSync();
+    } else {
+      this.statusEl?.setText("排版未保存");
+      this.statusEl?.setAttribute("title", "排版保存失败，请重试");
+    }
+  }
+
   handleRename(oldPath: string, newPath: string): void {
     this.sourceChanged(oldPath); this.sourceChanged(newPath);
-    if (this.draft.coverPath === oldPath) { this.draft.coverPath = newPath; this.showCover(); }
+    if (this.draft.coverPath === oldPath) { this.draft.coverPath = newPath; this.cover.showCover(); }
     if (this.articleFile?.path === newPath) {
       this.fileNameEl?.setText(this.articleFile.basename);
       this.fileNameEl?.setAttribute("title", newPath);
@@ -130,13 +232,13 @@ export class EditorialWorkspaceView extends ItemView {
     const stillExists = Boolean(this.app.vault.getFileByPath?.(path));
     if (this.draft.coverPath === path && !stillExists) {
       this.draft.coverPath = null;
-      this.showCover();
+      this.cover.showCover();
       this.preflightStale = true;
       this.updateActions();
-      this.schedulePreflight();
+      this.preflight.schedule();
     }
     if (this.articleFile?.path === path && !stillExists) {
-      this.cancelScheduledRender(); this.cancelSourceRefresh(); this.cancelPreflight();
+      this.cancelScheduledRender(); this.cancelSourceRefresh(); this.preflight.cancel();
       this.refreshVersion++; this.savedVersion++;
       this.loading = false;
       this.needsRefresh = false;
@@ -145,7 +247,7 @@ export class EditorialWorkspaceView extends ItemView {
       this.articleFile = null; this.article = null; this.sourceEditor = null;
       this.sourceImageLinks = []; this.sourceBody = ""; this.sourceLineMap = []; this.sourceLineOffset = 0;
       this.undo = null; this.draft = newDraft(this.plugin.settings);
-      this.resetPreflight(); this.closePanel(false); this.clearPreviewError(); this.coverError?.hide();
+      this.preflight.reset(); this.closePanel(false); this.clearPreviewError(); this.coverError?.hide();
       if (this.surface) { if (typeof this.surface.clear === "function") this.surface.clear(); else this.surface.frame.srcdoc = ""; }
       this.fileNameEl?.setText("选择一篇笔记"); this.fileNameEl?.setAttribute("title", "");
       this.statusEl?.setText(""); this.statusEl?.setAttribute("title", "");
@@ -157,7 +259,7 @@ export class EditorialWorkspaceView extends ItemView {
     this.sourceChanged(path);
   }
   private isInteractionBusy(): boolean {
-    return this.busy || this.drafting || this.preparingDraft || this.copying;
+    return this.interaction.isBusy();
   }
   private hasActiveDraftEditorFocus(): boolean {
     if (this.panelMode !== "info" && this.panelMode !== "cover") return false;
@@ -177,15 +279,6 @@ export class EditorialWorkspaceView extends ItemView {
       this.handleExternalSettingsChange(pending.imageOptimizationChanged);
     }
   }
-  private draftsEqual(a: ArticleDraft, b: ArticleDraft): boolean {
-    const keys: (keyof ArticleDraft)[] = [
-      "title", "titleEdited", "author", "account", "label", "number", "theme",
-      "showTitle", "showAccount", "bodySignature", "footerEnabled", "footerText",
-      "coverTitle", "coverEdited", "coverPath", "legacyDecorations",
-      "draftMediaId", "draftAppId", "draftUpdatedAt",
-    ];
-    return keys.every((key) => a[key] === b[key]);
-  }
   handleExternalSettingsChange(imageOptimizationChanged = false): void {
     if (this.closed) return;
     if (!this.articleFile) {
@@ -204,7 +297,7 @@ export class EditorialWorkspaceView extends ItemView {
     }
     const nextDraft = { ...this.plugin.getDraft(this.articleFile.path) };
     const merged = this.article ? refreshTitle(nextDraft, this.article.title) : nextDraft;
-    const draftChanged = !this.draftsEqual(this.draft, merged);
+    const draftChanged = !draftsEqual(this.draft, merged);
     if (draftChanged) {
       this.draft = merged;
       this.undo = null;
@@ -219,14 +312,14 @@ export class EditorialWorkspaceView extends ItemView {
       else {
         this.needsRefresh = true;
         this.preflightStale = true;
-        this.updatePreflightStatus();
+        this.preflight.updateStatus();
       }
     } else if (draftChanged && this.article) {
       if (this.isVisible()) this.renderCurrentArticle();
       else {
         this.needsRefresh = true;
         this.preflightStale = true;
-        this.updatePreflightStatus();
+        this.preflight.updateStatus();
       }
     }
   }
@@ -242,7 +335,7 @@ export class EditorialWorkspaceView extends ItemView {
     if (file?.extension === "md") {
       if (!this.plugin.drafts[file.path] && saved.draft) {
         const legacy = readDraft({ ...record(saved.draft), coverPath: saved.coverPath }, this.plugin.settings, saved.schemaVersion !== 2);
-        await this.plugin.saveArticleDraft(file.path, legacy).catch(() => new Notice("旧排版未能保存，请重试。"));
+        await this.saveDraftRecord(file.path, legacy).catch(() => new Notice("旧排版未能保存，请重试。"));
       }
       this.setArticleFile(file);
     }
@@ -263,7 +356,7 @@ export class EditorialWorkspaceView extends ItemView {
     const hasSavedDraft = Boolean(this.plugin.drafts[file.path]);
     this.statusEl?.setText(hasSavedDraft ? "排版已保存" : "");
     this.statusEl?.setAttribute("title", hasSavedDraft ? "本篇排版设置已保存到 Obsidian" : "");
-    this.resetPreflight();
+    this.preflight.reset();
     this.closePanel(false); this.syncFields(); this.updateActions();
     this.clearPreviewError();
     this.coverError?.hide();
@@ -405,8 +498,8 @@ export class EditorialWorkspaceView extends ItemView {
     if (this.sourceRefreshTimer !== null) this.contentEl.win.clearTimeout(this.sourceRefreshTimer);
     this.sourceRefreshTimer = null;
   }
-  private async readSource(file: TFile): Promise<string> {
-    if (this.sourceEditor) {
+  private async readSource(file: TFile, options: { preferDisk?: boolean } = {}): Promise<string> {
+    if (!options.preferDisk && this.sourceEditor) {
       if (this.sourceEditor.info.file?.path === file.path) {
         const leaves = this.app.workspace.getLeavesOfType("markdown");
         const stillOpen = !leaves.length || leaves.some(leaf =>
@@ -415,7 +508,25 @@ export class EditorialWorkspaceView extends ItemView {
       }
       this.sourceEditor = null;
     }
-    return this.app.vault.cachedRead(file);
+    const diskText = await this.app.vault.cachedRead(file);
+    if (!options.preferDisk) {
+      const diskNorm = normalizeEol(diskText);
+      const leaves = this.app.workspace.getLeavesOfType("markdown");
+      for (const leaf of leaves) {
+        const candidate = leaf.view as { file?: TFile | null; data?: unknown; editor?: Editor };
+        // Only trust an untracked open MarkdownView buffer when its loaded disk baseline
+        // (`view.data`) matches `diskText`, avoiding stale buffers during tab switches.
+        if (
+          candidate.file?.path === file.path
+          && typeof candidate.data === "string"
+          && typeof candidate.editor?.getValue === "function"
+          && normalizeEol(candidate.data) === diskNorm
+        ) {
+          return candidate.editor.getValue();
+        }
+      }
+    }
+    return diskText;
   }
   private buildInfo(parent: HTMLElement): void {
     parent.createEl("p", { text: "标题、作者分别粘贴到公众号对应栏位。修改只用于本篇文章，不改源笔记。", cls: "ml-intro" });
@@ -459,13 +570,13 @@ export class EditorialWorkspaceView extends ItemView {
   private buildCover(parent: HTMLElement): void {
     parent.createEl("p", { text: "封面单独保存，不随正文复制。", cls: "ml-intro" });
     this.coverEmpty = parent.createDiv({ text: "还没有封面\n生成一张，或导入已有图片", cls: "ml-cover-empty" });
-    const preview = this.button(parent, "", () => this.showCoverModal(), "ml-cover-preview"); preview.setAttribute("aria-label", "查看封面大图");
+    const preview = this.button(parent, "", () => this.cover.showCoverModal(), "ml-cover-preview"); preview.setAttribute("aria-label", "查看封面大图");
     this.coverImage = preview.createEl("img", { attr: { alt: "本篇文章封面" } });
     this.coverImage.addEventListener("load", () => this.coverInfo?.setText(`${this.coverImage?.naturalWidth} × ${this.coverImage?.naturalHeight} px · 已保存到附件`));
     this.coverImage.addEventListener("error", () => this.coverInfo?.setText("封面无法读取，请重新生成或导入。"));
     this.coverInfo = parent.createDiv({ cls: "ml-hint" });
     this.coverActions = parent.createDiv({ cls: "ml-cover-actions" });
-    this.button(this.coverActions, "保存封面", () => void this.downloadCover()); this.button(this.coverActions, "查看大图", () => this.showCoverModal(), "ml-text-button");
+    this.button(this.coverActions, "保存封面", () => void this.cover.downloadCover()); this.button(this.coverActions, "查看大图", () => this.cover.showCoverModal(), "ml-text-button");
     this.coverTitleInput = this.field(parent, "封面标题", "可用 | 手动分行", value => { this.draft.coverTitle = value; this.draft.coverEdited = true; this.saveDraft(); });
     parent.createEl("p", { text: "可用 | 手动分行，最多三行。不会改变文章标题。", cls: "ml-hint" });
     this.coverError = parent.createDiv({ cls: "ml-cover-error", attr: { role: "alert" } }); this.coverError.hide();
@@ -475,7 +586,7 @@ export class EditorialWorkspaceView extends ItemView {
     const formatHint = "PNG、JPEG、WebP · 最大 10 MB。更换封面不会删除旧文件。";
     parent.createEl("p", { text: formatHint, cls: "ml-hint" });
     this.coverInput = parent.createEl("input", { type: "file", attr: { accept: ".png,.jpg,.jpeg,.webp", hidden: "hidden" } });
-    this.coverInput.addEventListener("change", () => void this.importCover());
+    this.coverInput.addEventListener("change", () => void this.cover.importCover());
   }
   private field(parent: HTMLElement, label: string, placeholder: string, change: (value: string) => void): HTMLInputElement {
     const field = parent.createEl("label", { cls: "ml-field" }); field.createSpan({ text: label });
@@ -509,8 +620,8 @@ export class EditorialWorkspaceView extends ItemView {
     this.panelMode = mode; this.panelOpener = opener; this.panel?.show();
     this.infoPanel?.toggle(mode === "info"); this.coverPanel?.toggle(mode === "cover");
     this.imagesPanel?.toggle(mode === "images"); this.preflightPanel?.toggle(mode === "preflight");
-    if (mode === "images") this.renderImageList();
-    if (mode === "preflight") { this.renderPreflight(); void this.checkPreflight(false); }
+    if (mode === "images") this.localImages.renderImageList();
+    if (mode === "preflight") { this.preflight.render(); void this.preflight.check(false); }
     this.panelTitle?.setText(mode === "info" ? "文章信息" : mode === "cover" ? "封面（可选）" : mode === "preflight" ? "发前检查" : "图片与补图");
     this.syncFields(); this.updatePanelInert(); this.updateExpanded();
     this.panel?.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
@@ -540,7 +651,8 @@ export class EditorialWorkspaceView extends ItemView {
     if (this.showAccountInput) { this.showAccountInput.checked = this.draft.showAccount; this.showAccountInput.disabled = !this.draft.account.trim(); }
     this.updateThemeSwatch();
     this.updateDecorationState();
-    this.undoButton?.toggle(Boolean(this.undo)); this.showCover();
+    this.undoButton?.toggle(Boolean(this.undo));
+    this.cover.showCover();
   }
   private updateThemeSwatch(): void {
     const current = getPublisherTheme(this.draft.theme);
@@ -557,22 +669,15 @@ export class EditorialWorkspaceView extends ItemView {
   private edited(): void { this.preflightStale = true; this.saveDraft(); this.updateDecorationState(); this.updateActions(); this.scheduleRender(); }
   private saveDraft(): void {
     if (!this.articleFile) return;
-    const version = ++this.savedVersion;
+    const version = this.beginDraftPersist();
     this.statusEl?.setText("排版保存中…");
     this.statusEl?.setAttribute("title", "正在保存本篇排版");
-    void this.plugin.saveArticleDraft(this.articleFile.path, this.draft).then(() => {
-      if (!this.closed && version === this.savedVersion) {
-        const hadSaveError = this.draftSaveFailed;
-        this.draftSaveFailed = false;
-        this.statusEl?.setText("排版已保存");
-        this.statusEl?.setAttribute("title", "本篇排版设置已保存到 Obsidian");
-        if (hadSaveError) this.messageEl?.hide();
-        this.flushPendingExternalSync();
-      }
+    void this.saveDraftRecord(this.articleFile.path, this.draft).then(() => {
+      this.finishDraftPersist(version, true);
     }).catch(() => {
       if (!this.closed && version === this.savedVersion) {
-        this.draftSaveFailed = true;
-        this.statusEl?.setText("排版未保存"); this.statusEl?.setAttribute("title", "排版保存失败，请重试"); this.message("排版设置未保存，当前修改仍保留。", true);
+        this.finishDraftPersist(version, false);
+        this.message("排版设置未保存，当前修改仍保留。", true);
         if (this.messageEl) this.button(this.messageEl, "重试保存", () => this.saveDraft());
       }
     });
@@ -598,12 +703,14 @@ export class EditorialWorkspaceView extends ItemView {
         imageWidths[image.dataUrl] = image.width;
       }
     }
-    this.article.html = renderDocument(this.article.markdown, this.draft.title, this.draft.account, this.draft.author, this.draft.label, this.draft.number, styles, { ...this.draft, sourceHasTitle: this.article.hasSourceTitle }, this.article.imageSources, imageWidths);
-    this.article.plainText = plainTextFromHtml(this.article.html);
+    const rendered = renderDocumentOutput(this.article.markdown, this.draft.title, this.draft.account, this.draft.author, this.draft.label, this.draft.number, styles, { ...this.draft, sourceHasTitle: this.article.hasSourceTitle }, this.article.imageSources, imageWidths);
+    this.article.html = rendered.html;
+    this.article.plainText = rendered.plainText;
+    this.article.bodyPlainText = rendered.bodyPlainText;
     this.surface?.render(this.article.html, styles.body, this.draft);
-    this.schedulePreflight();
+    this.preflight.schedule();
   }
-  async refresh(): Promise<void> {
+  async refresh(options: { preferDisk?: boolean } = {}): Promise<void> {
     if (this.closed) return;
     this.needsRefresh = false;
     this.cancelScheduledRender(); this.cancelSourceRefresh();
@@ -612,7 +719,7 @@ export class EditorialWorkspaceView extends ItemView {
     if (!file) { this.message("打开一篇笔记开始排版，或点击上方选择笔记。"); return; }
     this.loading = true; this.article = null; this.clearPreviewError(); this.updateActions();
     try {
-      const content = await this.readSource(file);
+      const content = await this.readSource(file, options);
       if (this.closed || version !== this.refreshVersion) return;
       this.sourceImageLinks = imageReferences(content).filter(ref => imageLocation(ref.source) === "local").map(ref => {
         const link = ref.source.split(/[?#]/)[0];
@@ -635,10 +742,10 @@ export class EditorialWorkspaceView extends ItemView {
         this.saveDraft();
       }
       this.renderCurrentArticle(); if (!this.draftSaveFailed) this.messageEl?.hide();
-      if (this.panelMode === "images") this.renderImageList();
+      if (this.panelMode === "images") this.localImages.renderImageList();
     } catch (error) {
       if (!this.closed && version === this.refreshVersion && this.previewErrorEl) {
-        this.sourceBody = ""; this.sourceLineMap = []; this.sourceLineOffset = 0; this.resetPreflight();
+        this.sourceBody = ""; this.sourceLineMap = []; this.sourceLineOffset = 0; this.preflight.reset();
         this.clearPreviewError();
         this.previewErrorEl.createSpan({ text: `预览更新失败：${this.errorText(error)}` });
         this.button(this.previewErrorEl, "重试", () => { if (!this.loading) void this.refresh(); });
@@ -667,28 +774,10 @@ export class EditorialWorkspaceView extends ItemView {
     }
     const optimizeButton = this.imagesPanel?.querySelector<HTMLButtonElement>('[data-action="optimize-local"]');
     if (optimizeButton) optimizeButton.disabled = interactionBusy || this.optimizeModalOpen || this.loading;
-    this.updatePreflightStatus();
+    this.preflight.updateStatus();
     this.flushPendingExternalSync();
   }
   private clearPreviewError(): void { this.previewErrorEl?.empty(); this.previewErrorEl?.hide(); }
-  private renderImageList(): void {
-    if (!this.imagesPanel) return;
-    renderImagesPanel(this.imagesPanel, this.article?.images || [], {
-      hasCover: Boolean(this.draft.coverPath && this.app.vault.getFileByPath(this.draft.coverPath)),
-      optimizeDisabled: this.isInteractionBusy() || this.optimizeModalOpen || this.loading,
-      onDownloadBundle: () => this.downloadImages(),
-      onOptimizeLocalImages: () => void this.optimizeLocalImages(),
-      onCopyImage: (image) => void this.copyImage(image),
-      onPreviewImage: (image) => this.showImagePreview(image),
-    });
-  }
-  private async copyImage(image: ArticleImage): Promise<void> {
-    if (!image.dataUrl) return;
-    try {
-      await copyImageToClipboard(image.dataUrl, this.contentEl.win);
-      new Notice(`图片 ${image.number} 已复制（会覆盖剪贴板中的正文），请粘贴到公众号正文对应位置。保存重开后确认图片仍在。`, 6000);
-    } catch (error) { new Notice(`图片复制失败：${this.errorText(error)}`); }
-  }
   private modalTracker(): ((modal: { close(): void }) => () => void) | undefined {
     return typeof this.plugin.trackModal === "function"
       ? (modal) => this.plugin.trackModal(modal)
@@ -709,340 +798,33 @@ export class EditorialWorkspaceView extends ItemView {
       throw error;
     }
   }
-  private showImagePreview(image: ArticleImage): void {
-    openImagePreviewModal(this.app, image, (target) => void this.copyImage(target), this.modalTracker());
-  }
   async optimizeLocalImages(): Promise<void> {
-    if (this.closed || this.busy || this.optimizeModalOpen || !this.articleFile) return;
-    if (this.isInteractionBusy()) {
-      new Notice("当前正在复制或保存草稿，请稍候。");
-      return;
-    }
-    const file = this.articleFile;
-    this.busy = true;
-    this.updateActions();
-    const notice = new Notice("正在分析本文本地图片…", 0);
-    try {
-      const content = await this.readSource(file);
-      if (this.closed || this.articleFile !== file) return;
-      const plan = await planLocalImageOptimization(
-        this.app,
-        file,
-        content,
-        this.draft,
-        this.plugin.settings.imageOptimization,
-        this.plugin.drafts,
-      );
-      if (this.closed || this.articleFile !== file) return;
-      notice.hide();
-      if (!plan.items.length) {
-        if (plan.failedFiles.length) {
-          const names = plan.failedFiles.slice(0, 3).map((item) => item.name).join("、");
-          new Notice(`没有可优化的图片；另有 ${plan.failedFiles.length} 张读取或解码失败（${names}）。`, 8000);
-        } else {
-          new Notice("当前文章的本地图片均已达标，无需重复压缩。");
-        }
-        return;
-      }
-      this.optimizeModalOpen = true;
-      try {
-        new ImageOptimizeModal(
-          this.app,
-          plan,
-          ({ selected, moveOriginalToTrash }) => {
-            void this.applyLocalOptimization(file, selected, moveOriginalToTrash);
-          },
-          () => {
-            this.optimizeModalOpen = false;
-            this.updateActions();
-          },
-          this.modalTracker(),
-        ).open();
-      } catch (error) {
-        this.optimizeModalOpen = false;
-        throw error;
-      }
-    } catch (error) {
-      new Notice(`图片分析失败：${this.errorText(error)}`);
-    } finally {
-      notice.hide();
-      this.busy = false;
-      this.updateActions();
-    }
+    return this.localImages.optimizeLocalImages();
   }
-  private openEditorTextForPath(path: string): string | null {
-    const leaves = this.app.workspace.getLeavesOfType("markdown");
-    for (const leaf of leaves) {
-      const candidate = leaf.view as { file?: TFile | null; editor?: Editor };
-      if (candidate.file?.path === path && typeof candidate.editor?.getValue === "function") {
-        return candidate.editor.getValue();
-      }
-    }
-    if (!leaves.length && this.sourceEditor?.info.file?.path === path) {
-      return this.sourceEditor.editor.getValue();
-    }
-    return null;
-  }
-  private async applyLocalOptimization(file: TFile, selected: LocalImagePlanItem[], moveOriginalToTrash: boolean): Promise<void> {
-    if (this.closed) {
-      new Notice("排版视图已关闭，请重新打开后再执行优化。");
-      return;
-    }
-    if (this.busy || !selected.length) return;
-    if (this.isInteractionBusy()) {
-      new Notice("当前正在复制或保存草稿，请稍候。");
-      return;
-    }
-    this.busy = true;
-    this.updateActions();
-    let didRunApply = false;
-    let rewroteActiveBody = false;
-    let notice: Notice | null = null;
-    try {
-      const crossExtItems = selected.filter((item) => item.targetPath !== item.oldPath);
-      if (crossExtItems.length && typeof this.app.vault.read === "function") {
-        const normalizeEol = (value: string) => value.replace(/\r\n?/g, "\n");
-        const checkPaths = new Set<string>();
-        for (const item of crossExtItems) {
-          if (item.inBody !== false) checkPaths.add(file.path);
-          for (const sharedPath of item.sharedNotePaths ?? []) checkPaths.add(sharedPath);
-        }
-        for (const notePath of checkPaths) {
-          const editorText = this.openEditorTextForPath(notePath);
-          if (editorText === null) continue;
-          const targetFile = notePath === file.path ? file : this.app.vault.getFileByPath(notePath);
-          if (!targetFile) continue;
-          try {
-            const diskText = await this.app.vault.read(targetFile);
-            if (normalizeEol(editorText) !== normalizeEol(diskText)) {
-              new Notice(
-                notePath === file.path
-                  ? "当前笔记有未保存的编辑，请先按 Cmd/Ctrl + S 保存后再执行跨格式图片优化。"
-                  : `引用该图片的笔记「${targetFile.name}」有未保存的编辑，请先保存后再执行跨格式图片优化。`,
-                8000,
-              );
-              return;
-            }
-          } catch {
-            // Proceed if disk comparison is unavailable; applyLocalImageOptimization still guards reference rewrites.
-          }
-        }
-      }
-      if (this.closed) return;
-      this.suppressSourceRefresh = true;
-      didRunApply = true;
-      notice = new Notice(`正在优化本地图片 0/${selected.length}…`, 0);
-      const result = await applyLocalImageOptimization(this.app, file, selected, {
-        moveOriginalToTrash,
-        onProgress: (current, total, name) => notice?.setMessage(`正在优化 ${current}/${total}：${name}`),
-        onCoverPathChange: async (_oldPath, newPath, affectedNotePaths, rollback = false) => {
-          const paths = new Set<string>();
-          if (selected.some((item) => item.isCover && (item.oldPath === _oldPath || item.targetPath === newPath || item.oldPath === newPath || item.targetPath === _oldPath))) {
-            paths.add(file.path);
-          }
-          for (const notePath of affectedNotePaths ?? []) paths.add(notePath);
-          for (const notePath of paths) {
-            if (rollback) {
-              try {
-                await this.commitCover(notePath, newPath);
-              } catch {
-                // Best-effort rollback: keep reverting the remaining shared-cover notes.
-              }
-            } else {
-              await this.commitCover(notePath, newPath);
-            }
-          }
-        },
-      });
-      if (result.applied > 0 && crossExtItems.some((item) => item.inBody !== false)) {
-        rewroteActiveBody = true;
-        this.sourceEditor = null;
-      }
-      notice.hide();
-      notice = null;
-      const saved = result.totalBefore - result.totalAfter;
-      const pct = result.totalBefore > 0 ? Math.round((saved / result.totalBefore) * 100) : 0;
-      if (result.applied > 0) {
-        new Notice(
-          `已优化 ${result.applied} 张本地图片：${formatBytes(result.totalBefore)} → ${formatBytes(result.totalAfter)}（节省 ${formatBytes(saved)} / -${pct}%）${moveOriginalToTrash ? "，原图已移入回收站。" : "。"}${result.failed ? ` 另有 ${result.failed} 张失败。` : ""}`,
-          9000,
-        );
-      } else {
-        new Notice(`优化失败：${result.errors.join("；")}`, 9000);
-      }
-    } catch (error) {
-      notice?.hide();
-      notice = null;
-      new Notice(`优化本地图片失败：${this.errorText(error)}`);
-    } finally {
-      notice?.hide();
-      this.suppressSourceRefresh = false;
-      this.busy = false;
-      this.updateActions();
-      if (didRunApply && !this.closed && this.articleFile === file) {
-        if (rewroteActiveBody) this.sourceEditor = null;
-        await this.refresh();
-      }
-    }
-  }
-  private downloadImages(): void {
-    if (!this.article || this.closed) return;
-    try {
-      const bundle = createImageBundle(this.article.images, this.draft.title);
-      triggerBlobDownload(this.contentEl, new Blob([new Uint8Array(bundle.bytes).buffer], { type: "application/zip" }), handoffFilename(this.draft.title));
-      new Notice(`补图包已生成：${bundle.exported} 个图片文件，${bundle.pending} 处需另行处理。保存并解压后查看清单。`);
-    } catch (error) { new Notice(`补图包生成失败：${this.errorText(error)}`); }
+  applyLocalOptimization(file: TFile, selected: LocalImagePlanItem[], moveOriginalToTrash: boolean): Promise<void> {
+    return this.localImages.applyLocalOptimization(file, selected, moveOriginalToTrash);
   }
   private buildPreflight(parent: HTMLElement): void {
     parent.addClass("ml-preflight");
-    this.renderPreflight();
+    this.preflight.render();
   }
-  private resetPreflight(): void {
-    this.cancelPreflight();
-    this.preflightReport = null;
-    this.preflightHashValue = "";
-    this.preflightChecking = false;
-    this.preflightStale = false;
-    this.updatePreflightStatus();
-    this.renderPreflight();
+  preflightInput(article: PreparedArticle): PreflightInput {
+    return this.preflight.buildInput(article);
   }
-  private preflightInput(article: PreparedArticle): PreflightInput {
-    const cover = this.draft.coverPath ? this.app.vault.getFileByPath(this.draft.coverPath) : null;
-    return {
-      markdown: this.sourceBody || article.markdown,
-      html: article.html,
-      images: article.images,
-      title: this.draft.title,
-      author: this.draft.author,
-      hasCover: Boolean(this.draft.coverPath),
-      coverReady: Boolean(cover),
-      bodyTitleRepeated: Boolean(this.draft.showTitle && article.hasSourceTitle && this.draft.title.trim()),
-    };
+  updatePreflightStatus(): void {
+    this.preflight.updateStatus();
   }
-  private schedulePreflight(): void {
-    if (!this.article || !this.articleFile) { this.resetPreflight(); return; }
-    const input = this.preflightInput(this.article);
-    const hash = preflightHash(input);
-    if (this.preflightReport?.hash === hash) {
-      this.preflightStale = false;
-      this.updatePreflightStatus();
-      if (!this.preflightReport.measured && !this.preflightChecking) this.scheduleMeasurement();
-      return;
-    }
-    this.cancelPreflight();
-    this.preflightReport = runPreflight(input);
-    this.preflightHashValue = hash;
-    this.preflightChecking = false;
-    this.preflightStale = false;
-    this.updatePreflightStatus();
-    if (this.panelMode === "preflight") this.renderPreflight();
-    this.scheduleMeasurement();
+  renderPreflight(): void {
+    this.preflight.render();
   }
-  private scheduleMeasurement(): void {
-    if (this.preflightChecking || this.preflightTimer !== null) return;
-    const win = this.contentEl.win as Window | undefined;
-    if (!win) return;
-    this.preflightTimer = win.setTimeout(() => {
-      this.preflightTimer = null;
-      void this.checkPreflight(false);
-    }, 600);
+  locateMeasuredIssue(issue: Parameters<WorkspacePreflightController["locate"]>[0]): ReturnType<WorkspacePreflightController["locate"]> {
+    return this.preflight.locate(issue);
   }
-  private cancelPreflight(): void {
-    const win = this.contentEl.win as Window | undefined;
-    if (this.preflightTimer !== null) win?.clearTimeout(this.preflightTimer);
-    this.preflightTimer = null;
-    this.preflightVersion += 1;
-  }
-  private async checkPreflight(force = false): Promise<void> {
-    const article = this.article, file = this.articleFile;
-    if (!article || !file || this.closed) return;
-    const input = this.preflightInput(article);
-    const hash = preflightHash(input);
-    if (!force && this.preflightReport?.hash === hash && this.preflightReport.measured) return;
-    if (!force && this.preflightChecking && this.preflightHashValue === hash) return;
-    this.cancelPreflight();
-    const version = ++this.preflightVersion;
-    // Rebuild the static layer so a forced re-check cannot keep stale width or
-    // dark-mode issues from the previous measurement.
-    const base = runPreflight(input);
-    this.preflightReport = base;
-    this.preflightHashValue = hash;
-    this.preflightChecking = true;
-    this.preflightStale = false;
-    this.updatePreflightStatus();
-    if (this.panelMode === "preflight") this.renderPreflight();
-    try {
-      const extra = await measurePreflight(article.html, getPublisherTheme(this.draft.theme).styles.body);
-      if (this.closed || version !== this.preflightVersion || file !== this.articleFile || hash !== this.preflightHashValue) return;
-      this.preflightReport = mergeIssues(base, extra.map((issue) => this.locateMeasuredIssue(issue)), true);
-    } catch (error) {
-      if (this.closed || version !== this.preflightVersion) return;
-      this.preflightReport = mergeIssues(base, [{ id: "measure:error", group: "width", severity: "info", title: "宽度/深色检查未完成", detail: this.errorText(error) }], true);
-    } finally {
-      if (!this.closed && version === this.preflightVersion) {
-        this.preflightChecking = false;
-        this.updatePreflightStatus();
-        if (this.panelMode === "preflight") this.renderPreflight();
-      }
-    }
-  }
-  private locateMeasuredIssue(issue: PreflightIssue): PreflightIssue {
-    return locateMeasuredIssue(this.sourceBody, issue);
-  }
-  private updatePreflightStatus(): void {
-    const report = this.preflightReport;
-    const summary = report ? summarize(report) : null;
-    if (this.preflightButton) {
-      const count = report ? report.issues.filter((issue) => issue.severity !== "info").length : 0;
-      this.preflightButton.dataset.count = count ? String(count) : "";
-      this.preflightButton.dataset.severity = summary?.status ?? "info";
-      this.preflightButton.setAttribute("aria-label", count ? `发前检查，${count} 项${summary?.status === "error" ? "需处理" : "待确认"}` : "发前检查");
-      this.preflightButton.title = "发前检查：结构、宽度、深色、图片与文章信息";
-    }
-    const el = this.preflightStatusEl;
-    if (!el) return;
-    if (this.loading) {
-      el.setText("预览更新中…"); el.dataset.severity = "info"; el.title = "预览更新完成后会自动检查";
-      return;
-    }
-    if (this.preflightChecking) {
-      el.setText("检查中…"); el.dataset.severity = "info"; el.title = "正在测量 320/393/427/677px 宽度和微信深色对比度";
-      return;
-    }
-    if (!report || !this.article) {
-      el.setText("检查待运行"); el.dataset.severity = "info"; el.title = "打开发前检查，排查发布前的问题";
-      return;
-    }
-    const current = summary ?? summarize(report);
-    const stale = this.preflightStale;
-    const measured = report.measured ? "" : " · 待测宽高";
-    el.setText(stale ? "内容已变 · 待重检" : `${current.label}${measured}`);
-    el.dataset.severity = stale ? "warn" : current.status;
-    el.title = stale ? "内容或封面已变化，需要重新检查。" : current.detail;
+  showCover(): void {
+    this.cover.showCover();
   }
   private toSourceLine(bodyLine: number): number {
     return this.sourceLineMap[bodyLine - 1] ?? (bodyLine + this.sourceLineOffset);
-  }
-  private renderPreflight(): void {
-    if (!this.preflightPanel) return;
-    renderPreflightPanel(
-      this.preflightPanel,
-      {
-        report: this.preflightReport,
-        checking: this.preflightChecking,
-        hasArticle: Boolean(this.article),
-        toSourceLine: (line) => this.toSourceLine(line),
-      },
-      {
-        onRecheck: () => void this.checkPreflight(true),
-        onCopyReport: () => void this.copyPreflightReport(),
-        onOpenPasteCheck: () => this.openPasteCheck(),
-        onSendDraft: () => void this.sendDraft(),
-        onOpenSource: (line) => void this.openSourceAt(line),
-        onOpenImages: (opener) => this.openPanel("images", this.imagesButton ?? opener),
-        onOpenCover: (opener) => this.openPanel("cover", this.shell?.querySelector<HTMLElement>('[data-panel="cover"]') ?? opener),
-      },
-    );
   }
   private async openSourceAt(line: number): Promise<void> {
     const file = this.articleFile;
@@ -1082,7 +864,7 @@ export class EditorialWorkspaceView extends ItemView {
   async sendDraft(): Promise<void> {
     if (this.closed || !this.articleFile || this.drafting || this.preparingDraft) return;
     if (this.busy || this.copying) {
-      new Notice(this.busy ? "当前正在处理图片或封面，请稍候。" : "当前正在复制，请稍候。");
+      new Notice(this.interaction.busyNotice());
       return;
     }
     const appId = (this.plugin.settings.wechatAppId || "").trim();
@@ -1168,6 +950,7 @@ export class EditorialWorkspaceView extends ItemView {
   private async performDraft(job: DraftJob, createNew: boolean): Promise<void> {
     if (this.drafting) return;
     this.drafting = true; this.updateActions();
+    let persistVersion = -1;
     try {
       await executeDraftSave({
         app: this.app,
@@ -1176,19 +959,14 @@ export class EditorialWorkspaceView extends ItemView {
         createNew,
         isCurrentFile: () => this.articleFile === job.file,
         getCurrentDraft: () => this.draft,
-        onUpdateCurrentDraft: (merged) => { this.draft = merged; },
+        onUpdateCurrentDraft: (merged) => {
+          this.draft = merged;
+          persistVersion = this.beginDraftPersist();
+        },
         onDraftPersistResult: (saved) => {
           if (this.closed || this.articleFile !== job.file) return;
-          const hadSaveError = this.draftSaveFailed;
-          this.draftSaveFailed = !saved;
-          if (saved) {
-            this.statusEl?.setText("排版已保存");
-            this.statusEl?.setAttribute("title", "本篇排版设置已保存到 Obsidian");
-            if (hadSaveError) this.messageEl?.hide();
-          } else {
-            this.statusEl?.setText("排版未保存");
-            this.statusEl?.setAttribute("title", "排版保存失败，请重试");
-          }
+          if (persistVersion !== -1 && persistVersion !== this.savedVersion) return;
+          this.finishDraftPersist(persistVersion === -1 ? this.savedVersion : persistVersion, saved);
         },
       });
     } finally {
@@ -1206,17 +984,6 @@ export class EditorialWorkspaceView extends ItemView {
       this.modalTracker(),
     ).open();
   }
-  private async copyPreflightReport(): Promise<void> {
-    const report = this.preflightReport, article = this.article;
-    if (!report || !article) return;
-    const text = formatPreflightReport(this.draft.title || article.title, report, this.preflightStale, (line) => this.toSourceLine(line));
-    try {
-      await copyPlainText(text, this.contentEl.win);
-      new Notice("检查报告已复制。");
-    } catch (error) {
-      new Notice(`检查报告复制失败：${this.errorText(error)}`);
-    }
-  }
   private message(text: string, error = false): void { this.messageEl?.setText(text); this.messageEl?.toggleClass("ml-error", error); this.messageEl?.show(); }
   private errorText(error: unknown): string { return error instanceof Error ? error.message : String(error); }
   private confirmReset(): void {
@@ -1230,94 +997,11 @@ export class EditorialWorkspaceView extends ItemView {
       this.undo = { ...this.draft }; this.draft = restoreDefaults(this.draft, this.plugin.settings); this.syncFields(); this.edited(); modal.close();
     }, "mod-cta"); this.openTrackedModal(modal);
   }
-  private showCover(): void {
-    const file = this.draft.coverPath ? this.app.vault.getFileByPath(this.draft.coverPath) : null;
-    this.coverEmpty?.toggle(!file); this.coverActions?.toggle(Boolean(file)); this.coverImage?.parentElement?.toggle(Boolean(file));
-    if (this.coverImage) {
-      if (file) {
-        this.coverImage.src = this.app.vault.getResourcePath(file);
-        if (this.coverImage.complete && this.coverImage.naturalWidth > 0) {
-          this.coverInfo?.setText(`${this.coverImage.naturalWidth} × ${this.coverImage.naturalHeight} px · 已保存到附件`);
-        }
-      } else {
-        this.coverImage.removeAttribute("src");
-      }
-    }
-    if (!file) this.coverInfo?.setText(this.draft.coverPath ? "原封面文件不可用，请重新生成或导入。" : "");
-  }
-  private showCoverModal(): void {
-    const file = this.draft.coverPath ? this.app.vault.getFileByPath(this.draft.coverPath) : null;
-    if (!file) return;
-    const modal = new Modal(this.app); modal.setTitle("本篇封面"); modal.modalEl.addClass("ml-cover-modal");
-    modal.contentEl.createEl("img", { cls: "ml-cover-large", attr: { src: this.app.vault.getResourcePath(file), alt: "完整封面" } });
-    modal.contentEl.createEl("p", { text: "封面已保存到本库附件，不随正文复制。" });
-    this.button(modal.contentEl, "保存封面", () => void this.downloadCover()); this.openTrackedModal(modal);
-  }
-  private async downloadCover(): Promise<void> {
-    const file = this.draft.coverPath ? this.app.vault.getFileByPath(this.draft.coverPath) : null;
-    if (!file) return;
-    try {
-      const bytes = await this.app.vault.readBinary(file);
-      const type = imageMime(file.path) || "image/jpeg";
-      triggerBlobDownload(this.contentEl, new Blob([bytes], { type }), file.name);
-    } catch (error) { new Notice(`封面保存失败：${this.errorText(error)}`); }
-  }
-  private async commitCover(sourcePath: string, coverPath: string): Promise<void> {
-    const draft = !this.closed && this.articleFile?.path === sourcePath
-      ? { ...this.draft, coverPath }
-      : { ...this.plugin.getDraft(sourcePath), coverPath };
-    await this.plugin.saveArticleDraft(sourcePath, draft);
-    if (!this.closed && this.articleFile?.path === sourcePath) {
-      const hadSaveError = this.draftSaveFailed;
-      this.draftSaveFailed = false;
-      this.statusEl?.setText("排版已保存");
-      this.statusEl?.setAttribute("title", "本篇排版设置已保存到 Obsidian");
-      if (hadSaveError) this.messageEl?.hide();
-      this.draft = { ...this.draft, coverPath };
-      this.showCover();
-      this.preflightStale = true; this.updateActions(); this.schedulePreflight();
-    }
+  private commitCover(sourcePath: string, coverPath: string): Promise<void> {
+    return this.cover.commitCover(sourcePath, coverPath);
   }
   async createCover(): Promise<void> {
-    if (this.busy || this.closed || !this.articleFile) return;
-    if (this.isInteractionBusy()) {
-      new Notice("当前正在复制或保存草稿，请稍候。");
-      return;
-    }
-    const sourcePath = this.articleFile.path, spec = { title: this.draft.coverTitle, label: this.draft.label, number: this.draft.number, accountName: this.draft.account, legacyDecorations: this.draft.legacyDecorations };
-    this.busy = true; this.updateActions(); this.coverError?.hide();
-    try { const path = await generateCover(this.app, spec, sourcePath); await this.commitCover(sourcePath, path); new Notice("封面已生成并保存到附件。"); }
-    catch (error) {
-      if (!this.closed && this.articleFile?.path === sourcePath) {
-        this.coverError?.setText(this.errorText(error)); this.coverError?.show();
-      }
-      new Notice(`封面生成失败：${this.errorText(error)}`);
-    }
-    finally { this.busy = false; this.updateActions(); }
-  }
-  private async importCover(): Promise<void> {
-    const file = this.coverInput?.files?.[0]; if (!file || this.busy || this.closed || !this.articleFile) return;
-    if (this.isInteractionBusy()) {
-      new Notice("当前正在复制或保存草稿，请稍候。");
-      if (this.coverInput) this.coverInput.value = "";
-      return;
-    }
-    const sourcePath = this.articleFile.path; this.busy = true; this.updateActions(); this.coverError?.hide();
-    try {
-      if (file.size > 10 * 1024 * 1024) throw new Error("图片超过 10 MB，请换一张小一些的图片。");
-      const url = URL.createObjectURL(file);
-      const image = this.contentEl.createEl("img", { attr: { hidden: "hidden" } });
-      try { image.src = url; await image.decode(); if (image.naturalWidth > 8192 || image.naturalHeight > 8192) throw new Error("图片边长不能超过 8192 像素。"); }
-      finally { image.remove(); URL.revokeObjectURL(url); }
-      const path = await saveImportedCover(this.app, file.name, await file.arrayBuffer(), sourcePath);
-      await this.commitCover(sourcePath, path); new Notice("封面已导入并保存到附件。");
-    } catch (error) {
-      if (!this.closed && this.articleFile?.path === sourcePath) {
-        this.coverError?.setText(this.errorText(error)); this.coverError?.show();
-      }
-      new Notice(`封面导入失败：${this.errorText(error)}`);
-    }
-    finally { this.busy = false; if (this.coverInput) this.coverInput.value = ""; this.updateActions(); }
+    return this.cover.createCover();
   }
   private expandPreview(): void {
     if (!this.article) return;
@@ -1344,7 +1028,7 @@ export class EditorialWorkspaceView extends ItemView {
   async copyArticle(): Promise<void> {
     if (this.closed || this.copying) return;
     if (this.busy || this.drafting || this.preparingDraft) {
-      new Notice(this.busy ? "当前正在处理图片或封面，请稍候。" : "当前正在保存草稿，请稍候。");
+      new Notice(this.interaction.busyNotice());
       return;
     }
     if (!this.articleFile) this.setArticleFile(this.app.workspace.getActiveFile());
@@ -1399,13 +1083,6 @@ export class EditorialWorkspaceView extends ItemView {
     }
   }
   async onClose(): Promise<void> {
-    this.closed = true; this.needsRefresh = false; this.draftSaveFailed = false; this.pendingExternalSync = null; this.optimizeModalOpen = false; this.refreshVersion++; this.savedVersion++; this.cancelPreflight(); this.cancelScheduledRender(); this.cancelSourceRefresh(); this.observer?.disconnect(); this.surface?.destroy(); this.article = null; this.contentEl.empty();
+    this.closed = true; this.needsRefresh = false; this.draftSaveFailed = false; this.pendingExternalSync = null; this.optimizeModalOpen = false; this.refreshVersion++; this.savedVersion++; this.preflight.cancel(); this.cancelScheduledRender(); this.cancelSourceRefresh(); this.observer?.disconnect(); this.surface?.destroy(); this.article = null; this.contentEl.empty();
   }
-}
-
-function bodyLineOffset(source: string, body: string): number {
-  if (!body) return 0;
-  const index = source.indexOf(body);
-  if (index < 0) return 0;
-  return source.slice(0, index).split("\n").length - 1;
 }

@@ -18,6 +18,7 @@ export interface DraftSource extends DraftCoverSource {
   author: string;
   html: string;
   plainText: string;
+  bodyPlainText?: string;
   images: ArticleImage[];
   cachedCoverMediaId?: (hash: string) => string;
   fetchRemoteImage?: (url: string) => Promise<RemoteImage>;
@@ -40,6 +41,12 @@ export interface DraftSaveSource {
   prepared: DraftPrepared;
   refreshCover: () => Promise<{ mediaId: string; hash: string }>;
   onProgress?: (message: string) => void;
+}
+
+/** Derives a short digest from body-only plain text, falling back to the title when the body has no text. */
+export function draftDigestFromBody(bodyPlainText: string, title: string): string {
+  const body = bodyPlainText.replace(/\s+/g, " ").trim();
+  return [...(body || title.trim())].slice(0, 120).join("");
 }
 
 /** Derives a short digest from the first body text, skipping the header block. */
@@ -178,7 +185,9 @@ export async function prepareDraft(source: DraftSource): Promise<DraftPrepared> 
   }
 
   const content = document.body.innerHTML;
-  const digest = draftDigest(source.plainText, source.title, source.author);
+  const digest = source.bodyPlainText !== undefined
+    ? draftDigestFromBody(source.bodyPlainText, source.title)
+    : draftDigest(source.plainText, source.title, source.author);
   validateArticleForDraft({
     article_type: "news",
     title: source.title.trim(),

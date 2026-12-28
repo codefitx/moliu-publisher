@@ -72,6 +72,10 @@ export class PasteCheckModal extends Modal {
   }
 
   private clear(): void {
+    if (this.inspectTimer !== null) {
+      this.contentEl.win?.clearTimeout?.(this.inspectTimer);
+      this.inspectTimer = null;
+    }
     // target lives inside the sandboxed iframe realm and lacks Obsidian's .empty() helper.
     this.target?.replaceChildren();
     this.reportEl?.empty();
