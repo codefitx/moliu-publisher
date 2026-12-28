@@ -628,3 +628,50 @@ test("quantized PNG-8 that shrinks a PNG-32 skips redundant 32-bit canvas.toBlob
   assert.equal(res.mime, "image/png");
   assert.equal(pngBlobCalls, 0);
 });
+
+test("downscaled PNG tries canvas.toBlob('image/png') when quantized PNG-8 is larger than source", async () => {
+  let pngBlobCalls = 0;
+  const origW = 2000, origH = 1000;
+  const raw = makePngHeader(origW, origH, 200 * 1024, 6);
+  globalThis.createImageBitmap = async () => ({ width: origW, height: origH, close() {} });
+  globalThis.createEl = () => ({
+    width: 0,
+    height: 0,
+    getContext: () => ({
+      imageSmoothingEnabled: true,
+      imageSmoothingQuality: "high",
+      drawImage() {},
+      clearRect() {},
+      fillRect() {},
+      fillStyle: "",
+      getImageData: (_x, _y, w, h) => {
+        const data = new Uint8ClampedArray(w * h * 4);
+        let seed = 0x12345678;
+        for (let i = 0; i < data.length; i += 4) {
+          seed = (seed * 1664525 + 1013904223) >>> 0;
+          data[i] = seed & 0xff;
+          data[i + 1] = (seed >>> 8) & 0xff;
+          data[i + 2] = (seed >>> 16) & 0xff;
+          data[i + 3] = 255;
+        }
+        // Single translucent pixel forces hasAlpha=true -> preferPng=true with exactColors=null.
+        data[3] = 200;
+        return { data };
+      },
+    }),
+    toBlob(resolve, mime) {
+      if (mime === "image/png") {
+        pngBlobCalls += 1;
+        resolve(new Blob([new Uint8Array(100 * 1024)], { type: mime }));
+        return;
+      }
+      resolve(new Blob([new Uint8Array(180 * 1024)], { type: mime }));
+    },
+  });
+  const res = await optimizeImage(raw, "image/png", { preset: "wechat-hd" });
+  assert.equal(pngBlobCalls, 1);
+  assert.equal(res.transformed, true);
+  assert.equal(res.mime, "image/png");
+  assert.equal(res.width, 1440);
+  assert.equal(res.bytes.byteLength, 100 * 1024);
+});

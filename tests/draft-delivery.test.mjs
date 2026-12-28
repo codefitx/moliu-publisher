@@ -169,4 +169,15 @@ test("executeDraftSave forwards snapshotted apiBaseUrl/proxyToken and reports lo
   plugin.saveArticleDraft = async () => { throw new Error("disk full"); };
   await executeDraftSave(baseOptions);
   assert.deepEqual(persistResults, [true, false]);
+
+  let pluginCalls = 0;
+  const overrideCalls = [];
+  plugin.saveArticleDraft = async () => { pluginCalls += 1; };
+  await executeDraftSave({
+    ...baseOptions,
+    saveArticleDraft: async (path, value) => { overrideCalls.push({ path, mediaId: value.draftMediaId }); },
+  });
+  assert.equal(pluginCalls, 0);
+  assert.deepEqual(overrideCalls, [{ path: file.path, mediaId: "DRAFT_MEDIA_ID" }]);
+  assert.deepEqual(persistResults, [true, false, true]);
 });

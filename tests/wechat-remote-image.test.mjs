@@ -121,3 +121,55 @@ test("spoofed image content-type and image/tiff are rejected", async () => {
     /不是可转换的图片/,
   );
 });
+
+test("CDN images with mismatched header MIME return their detected magic-byte MIME", async () => {
+  const webpBytes = new Uint8Array([
+    0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00,
+    0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20,
+  ]);
+  const autoWebp = await fetchRemoteImage("https://cdn.example.com/hero.png", async () => response({
+    arrayBuffer: webpBytes.slice().buffer,
+    headers: { "content-type": "image/png" },
+  }));
+  assert.equal(autoWebp.mime, "image/webp");
+
+  const misnamedJpeg = await fetchRemoteImage("https://oss.example.com/shot.png", async () => response({
+    arrayBuffer: JPEG_BYTES.slice().buffer,
+    headers: { "content-type": "application/octet-stream" },
+  }));
+  assert.equal(misnamedJpeg.mime, "image/jpeg");
+});
+
+test("AVIF accepts mif1/msf1 containers carrying avif/avis compatible brands and rejects HEIC", async () => {
+  const makeFtyp = (major, compat = []) => {
+    const size = 16 + compat.length * 4;
+    const buf = new Uint8Array(size);
+    const view = new DataView(buf.buffer);
+    view.setUint32(0, size, false);
+    const write = (offset, text) => {
+      for (let i = 0; i < 4; i += 1) buf[offset + i] = text.charCodeAt(i);
+    };
+    write(4, "ftyp");
+    write(8, major);
+    compat.forEach((brand, index) => write(16 + index * 4, brand));
+    return buf;
+  };
+
+  for (const major of ["mif1", "msf1"]) {
+    for (const compat of ["avif", "avis"]) {
+      const avif = await fetchRemoteImage("https://cdn.example.com/pic.avif", async () => response({
+        arrayBuffer: makeFtyp(major, ["miaf", compat]).buffer,
+        headers: { "content-type": "image/avif" },
+      }));
+      assert.equal(avif.mime, "image/avif");
+    }
+  }
+
+  await assert.rejects(
+    fetchRemoteImage("https://cdn.example.com/photo.avif", async () => response({
+      arrayBuffer: makeFtyp("mif1", ["heic", "miaf"]).buffer,
+      headers: { "content-type": "image/avif" },
+    })),
+    /不是有效的图片文件/,
+  );
+});

@@ -384,6 +384,41 @@ test("custom proxy lacking stable_token falls back once to legacy /cgi-bin/token
   assert.match(calls[2].url, /\/token\?/);
 });
 
+test("custom proxy returning 405 for stable_token falls back to /token, while 401 and 403 do not", async () => {
+  const allowlistCalls = [];
+  const allowlistClient = new WechatClient({
+    appId: "wx-test",
+    secret: "secret",
+    apiBaseUrl: "https://proxy.example.com/moliu-wx",
+    proxyToken: "tok",
+    transport: async (request) => {
+      allowlistCalls.push(request);
+      if (request.url.endsWith("/stable_token")) return response({ error: "method_not_allowed" }, 405);
+      return response({ access_token: "FALLBACK_405", expires_in: 7200 });
+    },
+  });
+  assert.equal(await allowlistClient.getAccessToken(true), "FALLBACK_405");
+  assert.equal(allowlistCalls.length, 2);
+  assert.match(allowlistCalls[0].url, /\/stable_token$/);
+  assert.match(allowlistCalls[1].url, /\/token\?/);
+
+  for (const status of [401, 403]) {
+    const authCalls = [];
+    const authClient = new WechatClient({
+      appId: "wx-test",
+      secret: "secret",
+      apiBaseUrl: "https://proxy.example.com/moliu-wx",
+      proxyToken: "bad-tok",
+      transport: async (request) => {
+        authCalls.push(request);
+        return response({ error: "unauthorized" }, status);
+      },
+    });
+    await assert.rejects(authClient.getAccessToken(true), new RegExp(`中转服务鉴权失败（HTTP ${status}）`));
+    assert.equal(authCalls.length, 1);
+  }
+});
+
 test("40001 token retry passes force_refresh:true to stable_token while testConnection sends false", async () => {
   const bodies = [];
   let tokenCount = 0;

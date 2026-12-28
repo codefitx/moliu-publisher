@@ -28,6 +28,7 @@ export interface DraftSaveOptions {
   getCurrentDraft: () => ArticleDraft;
   onUpdateCurrentDraft: (merged: ArticleDraft) => void;
   onDraftPersistResult?: (saved: boolean) => void;
+  saveArticleDraft?: (path: string, draft: ArticleDraft) => Promise<void>;
 }
 
 export function formatDraftError(error: unknown): string {
@@ -134,7 +135,8 @@ export async function executeDraftSave(options: DraftSaveOptions): Promise<void>
     if (isCurrentFile()) onUpdateCurrentDraft(merged);
     notice.hide();
     let savedLocally = true;
-    try { await plugin.saveArticleDraft(file.path, merged); }
+    const saveDraftRecord = options.saveArticleDraft ?? ((path: string, next: ArticleDraft) => plugin.saveArticleDraft(path, next));
+    try { await saveDraftRecord(file.path, merged); }
     catch { savedLocally = false; }
     if (isCurrentFile()) options.onDraftPersistResult?.(savedLocally);
     new Notice(savedLocally

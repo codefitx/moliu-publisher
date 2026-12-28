@@ -249,11 +249,15 @@ test('Mermaid initialization failures are retryable and rendering errors are act
     assert.equal(createCalls, 0);
     assert.deepEqual(prepared.assets, []);
     assert.match(renders[0].code, /^%%\{init: \{"theme":"neutral"/);
+    assert.match(renders[0].code, /"fontFamily":"'PingFang SC','Hiragino Sans GB','Microsoft YaHei',system-ui,sans-serif"/);
     assert.equal(globalThis.__moliuMermaidResets, 1);
     assert.equal(prepared.images[0].dataUrl, 'data:image/png;base64,AQID');
     globalThis.__moliuMermaidRender = async () => { throw Error('parse detail'); };
     await assert.rejects(prepareAssets(localApp, note, source2), /Mermaid 图表渲染失败：parse detail/);
     assert.equal(globalThis.__moliuMermaidResets, 2);
+    const rendersBeforeEmpty = renders.length;
+    await assert.rejects(prepareAssets(localApp, note, '```mermaid\n   \n```'), /Mermaid 图表内容为空/);
+    assert.equal(renders.length, rendersBeforeEmpty);
   } finally {
     if (previousParser === undefined) delete globalThis.DOMParser;
     else globalThis.DOMParser = previousParser;

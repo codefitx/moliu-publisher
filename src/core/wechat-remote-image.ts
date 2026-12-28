@@ -46,8 +46,9 @@ export async function fetchRemoteImage(url: string, transport: WechatTransport):
     : "";
   const mime = fallbackMime || normalizedHeader;
   if (!SUPPORTED.has(mime)) throw new Error(`外链内容不是可转换的图片${rawMime ? `（${rawMime}）` : "，缺少图片 Content-Type"}。`);
-  if (!matchesImageMagic(new Uint8Array(bytes), mime)) throw new Error("外链内容不是有效的图片文件。");
-  return { bytes, mime };
+  const detected = detectImageMime(new Uint8Array(bytes));
+  if (!detected) throw new Error("外链内容不是有效的图片文件。");
+  return { bytes, mime: detected };
 }
 
 function asciiAt(bytes: Uint8Array, start: number, text: string): boolean {
@@ -58,29 +59,29 @@ function asciiAt(bytes: Uint8Array, start: number, text: string): boolean {
   return true;
 }
 
-function matchesImageMagic(bytes: Uint8Array, mime: string): boolean {
-  if (mime === "image/png") {
-    return bytes.byteLength >= 8
-      && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
-      && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
-  }
-  if (mime === "image/jpeg") {
-    return bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
-  }
-  if (mime === "image/gif") {
-    return asciiAt(bytes, 0, "GIF87a") || asciiAt(bytes, 0, "GIF89a");
-  }
-  if (mime === "image/webp") {
-    return bytes.byteLength >= 12 && asciiAt(bytes, 0, "RIFF") && asciiAt(bytes, 8, "WEBP");
-  }
-  if (mime === "image/bmp") {
-    return bytes.byteLength >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d;
-  }
-  if (mime === "image/avif") {
-    return bytes.byteLength >= 12 && asciiAt(bytes, 4, "ftyp")
-      && (asciiAt(bytes, 8, "avif") || asciiAt(bytes, 8, "avis") || asciiAt(bytes, 8, "mif1"));
+function isAvif(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 12 || !asciiAt(bytes, 4, "ftyp")) return false;
+  if (asciiAt(bytes, 8, "avif") || asciiAt(bytes, 8, "avis")) return true;
+  const boxSize = ((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]) >>> 0;
+  const limit = Math.min(bytes.byteLength, boxSize === 0 ? bytes.byteLength : boxSize, 128);
+  for (let offset = 16; offset + 4 <= limit; offset += 4) {
+    if (asciiAt(bytes, offset, "avif") || asciiAt(bytes, offset, "avis")) return true;
   }
   return false;
+}
+
+function detectImageMime(bytes: Uint8Array): string | null {
+  if (
+    bytes.byteLength >= 8
+    && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
+    && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a
+  ) return "image/png";
+  if (bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  if (asciiAt(bytes, 0, "GIF87a") || asciiAt(bytes, 0, "GIF89a")) return "image/gif";
+  if (bytes.byteLength >= 12 && asciiAt(bytes, 0, "RIFF") && asciiAt(bytes, 8, "WEBP")) return "image/webp";
+  if (bytes.byteLength >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) return "image/bmp";
+  if (isAvif(bytes)) return "image/avif";
+  return null;
 }
 
 /** Returns why an image at this address cannot be transferred, or null when the address is acceptable. */

@@ -1500,3 +1500,95 @@ test('commitCover advances savedVersion so an earlier rejected saveDraft cannot 
   assert.equal(v.statusEl.text, '排版已保存');
   assert.equal(v.draftSaveFailed, false);
 });
+
+test('commitCover marks draftSaveFailed and updates status when persistence throws', async () => {
+  const p = plugin();
+  const v = view(p);
+  v.statusEl = { setText(t) { this.text = t; }, setAttribute(k, val) { this[k] = val; } };
+  v.messageEl = {
+    hidden: true,
+    setText(t) { this.text = t; },
+    toggleClass() {},
+    show() { this.hidden = false; },
+    hide() { this.hidden = true; },
+    createEl() { return { addEventListener() {} }; },
+  };
+  v.setArticleFile(A);
+
+  let rejectOldSave;
+  let calls = 0;
+  p.saveArticleDraft = () => {
+    calls += 1;
+    if (calls === 1) return new Promise((_resolve, reject) => { rejectOldSave = reject; });
+    return Promise.reject(new Error('disk full'));
+  };
+
+  v.saveDraft();
+  assert.equal(v.statusEl.text, '排版保存中…');
+  await assert.rejects(() => v.commitCover(A.path, cover.path), /disk full/);
+  assert.equal(v.statusEl.text, '排版未保存');
+  assert.equal(v.draftSaveFailed, true);
+
+  rejectOldSave(new Error('old save failed'));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(v.statusEl.text, '排版未保存');
+  assert.equal(v.draftSaveFailed, true);
+});
+
+test('performDraft passes sourceView to saveArticleDraft so it does not self-sync', async () => {
+  const p = plugin();
+  p.getWechatClient = () => ({
+    async uploadCover() { return 'COVER_1'; },
+    async createDraft() { return 'DRAFT_1'; },
+    async getDraft() { return { title: '标题', thumbMediaId: 'COVER_1', updateTime: 1 }; },
+  });
+  p.getWechatCoverMediaId = () => '';
+  p.cacheWechatCoverMedia = () => {};
+  p.persist = async () => {};
+
+  const v = view(p);
+  v.app.vault.readBinary = async () => new Uint8Array([1, 2, 3]).buffer;
+  v.statusEl = { setText(t) { this.text = t; }, setAttribute(k, val) { this[k] = val; } };
+  v.setArticleFile(A);
+  v.draft.coverPath = cover.path;
+
+  const savedCalls = [];
+  p.saveArticleDraft = async (path, draft, sourceView) => {
+    savedCalls.push({ path, draft, sourceView });
+    // Mirror main.ts: only notify sibling views, never sourceView.
+    if (sourceView !== v) v.handleExternalSettingsChange(false);
+  };
+  let externalSyncCalls = 0;
+  const origSync = v.handleExternalSettingsChange.bind(v);
+  v.handleExternalSettingsChange = (flag) => {
+    externalSyncCalls += 1;
+    return origSync(flag);
+  };
+
+  const dom = new JSDOM('<!doctype html><html><body></body></html>');
+  const prevDOMParser = globalThis.DOMParser;
+  const prevWindow = globalThis.window;
+  globalThis.DOMParser = dom.window.DOMParser;
+  globalThis.window = dom.window;
+  try {
+    await v.performDraft({
+      article: { ...prepared(A), title: '标题', html: '<section><p>正文</p></section>' },
+      file: A,
+      draft: { ...v.draft, title: '标题' },
+      coverFile: cover,
+      appId: 'wx-demo',
+      secret: 'sec-demo',
+    }, true);
+  } finally {
+    if (prevDOMParser === undefined) delete globalThis.DOMParser;
+    else globalThis.DOMParser = prevDOMParser;
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+    dom.window.close();
+  }
+
+  assert.equal(savedCalls.length, 1);
+  assert.equal(savedCalls[0].sourceView, v);
+  assert.equal(externalSyncCalls, 0);
+  assert.equal(v.pendingExternalSync, null);
+});

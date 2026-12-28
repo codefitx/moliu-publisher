@@ -968,6 +968,7 @@ export class EditorialWorkspaceView extends ItemView {
           if (persistVersion !== -1 && persistVersion !== this.savedVersion) return;
           this.finishDraftPersist(persistVersion === -1 ? this.savedVersion : persistVersion, saved);
         },
+        saveArticleDraft: (path, merged) => this.saveDraftRecord(path, merged),
       });
     } finally {
       this.drafting = false; this.updateActions();

@@ -89,7 +89,14 @@ export class WorkspaceCoverController {
       ? { ...this.host.getDraft(), coverPath }
       : { ...this.host.plugin.getDraft(sourcePath), coverPath };
     const persistVersion = isActive ? this.host.beginDraftPersist() : -1;
-    await this.host.saveDraftForPath(sourcePath, draft);
+    try {
+      await this.host.saveDraftForPath(sourcePath, draft);
+    } catch (error) {
+      if (isActive && !this.host.isClosed() && this.host.getArticleFile()?.path === sourcePath) {
+        this.host.finishDraftPersist(persistVersion, false);
+      }
+      throw error;
+    }
     if (!this.host.isClosed() && this.host.getArticleFile()?.path === sourcePath) {
       this.host.setDraft({ ...this.host.getDraft(), coverPath });
       this.showCover();

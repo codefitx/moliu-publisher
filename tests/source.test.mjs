@@ -65,3 +65,28 @@ test("multi-line inline code spans ARE protected", () => {
   assert.equal(isWithinRanges(content.indexOf("inside.png"), ranges), true);
   assert.equal(isWithinRanges(content.indexOf("outside.png"), ranges), false);
 });
+
+test("inline code spans inside Markdown tables are protected without crossing cell boundaries", () => {
+  const table = [
+    "| `[[hdr.png]]` | Normal |",
+    "| --- | --- |",
+    "| `![[code.png]]` | `==not highlight==` |",
+    "| `a \\| b` | `c` |",
+    "| foo ` left | middle ` right |",
+    "",
+    "> | `![[q.png]]` | normal |",
+    "> | --- | --- |",
+    "> | body | cell |",
+    "",
+    "![[real.png]]",
+  ].join("\n");
+  const ranges = findProtectedRanges(table);
+  assert.equal(isWithinRanges(table.indexOf("hdr.png"), ranges), true);
+  assert.equal(isWithinRanges(table.indexOf("code.png"), ranges), true);
+  assert.equal(isWithinRanges(table.indexOf("not highlight"), ranges), true);
+  assert.equal(isWithinRanges(table.indexOf("a \\| b"), ranges), true);
+  assert.equal(isWithinRanges(table.indexOf("`c`") + 1, ranges), true);
+  assert.equal(isWithinRanges(table.indexOf("middle"), ranges), false);
+  assert.equal(isWithinRanges(table.indexOf("q.png"), ranges), true);
+  assert.equal(isWithinRanges(table.indexOf("real.png"), ranges), false);
+});

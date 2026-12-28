@@ -16,9 +16,9 @@ interface ObsidianMermaid {
 let mermaidLoader: Promise<ObsidianMermaid> | null = null;
 let mermaidRenderSeq = 0;
 let mermaidRenderQueue: Promise<void> = Promise.resolve();
-const MERMAID_CACHE_VERSION = "mermaid-obsidian-neutral-white-v1";
+const MERMAID_CACHE_VERSION = "mermaid-obsidian-neutral-white-v2";
 const MERMAID_CACHE_LIMIT = 24 * 1024 * 1024;
-const MERMAID_DIRECTIVE = `%%{init: {"theme":"neutral","flowchart":{"htmlLabels":true,"useMaxWidth":false}}}%%\n`;
+const MERMAID_DIRECTIVE = `%%{init: {"theme":"neutral","themeVariables":{"fontFamily":"'PingFang SC','Hiragino Sans GB','Microsoft YaHei',system-ui,sans-serif"},"flowchart":{"htmlLabels":true,"useMaxWidth":false}}}%%\n`;
 
 function loadMermaidInstance(): Promise<ObsidianMermaid> {
   mermaidLoader ??= Promise.resolve().then(() => loadObsidianMermaid()).then((raw: unknown) => {
@@ -40,6 +40,9 @@ function prepareMermaidSource(code: string): string {
 }
 
 function renderMermaidSvg(code: string): Promise<string> {
+  if (!code.trim()) {
+    return Promise.reject(new Error("Mermaid 图表内容为空，请填写图表定义或删除空代码块。"));
+  }
   const task = mermaidRenderQueue.then(async () => {
     const mermaid = await loadMermaidInstance();
     const id = `moliu-${contentHash(code)}-${++mermaidRenderSeq}`;

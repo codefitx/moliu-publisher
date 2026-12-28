@@ -39,20 +39,42 @@ export function findProtectedRanges(content: string): SourceRange[] {
   };
 
   const tokens = blockParser.parse(body, {});
+  let activeRowMap: [number, number] | null = null;
+  let scannedRowStart = -1;
   for (const token of tokens) {
+    if (token.type === "tr_open") {
+      activeRowMap = token.map ?? null;
+      continue;
+    }
+    if (token.type === "tr_close") {
+      activeRowMap = null;
+      continue;
+    }
     if ((token.type === "fence" || token.type === "code_block") && token.map) {
       const start = offsetAt(token.map[0]);
       const end = offsetAt(token.map[1]);
       if (end > start) ranges.push({ start, end });
       continue;
     }
-    if (token.type === "inline" && token.map && token.children?.some((child) => child.type === "code_inline")) {
-      const blockStart = offsetAt(token.map[0]);
-      const blockEnd = offsetAt(token.map[1]);
-      if (blockEnd > blockStart) {
-        const slice = content.slice(blockStart, blockEnd);
-        for (const range of findInlineCodeRanges(slice, blockStart)) {
-          ranges.push(range);
+    if (token.type === "inline" && token.children?.some((child) => child.type === "code_inline")) {
+      if (token.map) {
+        const blockStart = offsetAt(token.map[0]);
+        const blockEnd = offsetAt(token.map[1]);
+        if (blockEnd > blockStart) {
+          const slice = content.slice(blockStart, blockEnd);
+          for (const range of findInlineCodeRanges(slice, blockStart)) {
+            ranges.push(range);
+          }
+        }
+      } else if (activeRowMap && activeRowMap[0] !== scannedRowStart) {
+        scannedRowStart = activeRowMap[0];
+        const rowStart = offsetAt(activeRowMap[0]);
+        const rowEnd = offsetAt(activeRowMap[1]);
+        if (rowEnd > rowStart) {
+          const slice = content.slice(rowStart, rowEnd);
+          for (const range of findTableRowInlineCodeRanges(slice, rowStart)) {
+            ranges.push(range);
+          }
         }
       }
     }
@@ -133,5 +155,25 @@ function findInlineCodeRanges(slice: string, sliceStart: number): SourceRange[] 
     index = closingEnd;
   }
 
+  return ranges;
+}
+
+/**
+ * Splits a Markdown table row on unescaped `|` cell delimiters so unmatched
+ * backticks in adjacent cells never pair across a column boundary, while
+ * escaped `\|` stays inside its cell.
+ */
+function findTableRowInlineCodeRanges(row: string, rowStart: number): SourceRange[] {
+  const ranges: SourceRange[] = [];
+  let cellStart = 0;
+  for (let i = 0; i <= row.length; i += 1) {
+    if (i < row.length && (row[i] !== "|" || isEscaped(row, i))) continue;
+    if (i > cellStart) {
+      for (const range of findInlineCodeRanges(row.slice(cellStart, i), rowStart + cellStart)) {
+        ranges.push(range);
+      }
+    }
+    cellStart = i + 1;
+  }
   return ranges;
 }
